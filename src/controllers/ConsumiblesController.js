@@ -356,4 +356,117 @@ export class ConsumiblesController {
       status: 'NORMAL'
     };
   }
+
+  /**
+   * Cruce automático Impresora ↔ Consumibles / Tóners / Tambores Compatibles.
+   * Extrae los identificadores de modelo de la impresora (ej. DCPL5660DN, MFCL5915DW, MFCT930DW)
+   * y busca todos los tóners, tintas, unidades de imagen y refacciones compatibles en el catálogo.
+   */
+  static findCompatibleForPrinter(printerModel, catalog = []) {
+    if (!printerModel || !Array.isArray(catalog) || catalog.length === 0) return [];
+
+    const STOP_WORDS = new Set([
+      'BROTHER', 'XEROX', 'HP', 'RICOH', 'KYOCERA', 'KONICA', 'MINOLTA', 'CANON', 'EPSON', 'LEXMARK', 'SAMSUNG', 'SHARP', 'TOSHIBA',
+      'MULTIFUNCIONAL', 'MULTIFUCIONAL', 'IMPRESORA', 'PRINTER', 'LASER', 'COLOR', 'MONO', 'MONOCROMATICO', 'MONOCROMATICA',
+      'NUEVO', 'NUEVA', 'USADO', 'USADA', 'SEMINUEVO', 'EQUIPO', 'MODELO', 'SERIE', 'MFP', 'DUPLEX', 'WIFI', 'RED', 'PPM', 'CARTA', 'OFICIO'
+    ]);
+
+    const rawUpper = String(printerModel).toUpperCase();
+    const fullClean = this.cleanString(rawUpper);
+    if (!fullClean || fullClean.length < 3) return [];
+
+    // Extraer tokens candidatos de modelo (palabras con dígitos o códigos de modelo)
+    const rawTokens = rawUpper
+      .replace(/[/(),;|]+/g, ' ')
+      .split(/\s+/)
+      .map(t => t.trim())
+      .filter(Boolean);
+
+    const searchTerms = new Set();
+    if (fullClean.length >= 4 && fullClean.length <= 16) {
+      searchTerms.add(fullClean);
+    }
+
+    for (const tok of rawTokens) {
+      const cleaned = this.cleanString(tok);
+      if (cleaned.length < 4 || STOP_WORDS.has(cleaned)) continue;
+      // Priorizar tokens que contienen al menos un dígito (ej. DCPL5660DN, L5915DW, C252, B405)
+      if (/\d/.test(cleaned)) {
+        searchTerms.add(cleaned);
+        // Si empieza con MFC o DCP (Brother), también agregar el núcleo sin prefijo (ej. DCPL5660DN -> L5660DN)
+        if ((cleaned.startsWith('MFC') || cleaned.startsWith('DCP')) && cleaned.length >= 7) {
+          const core = cleaned.slice(3);
+          if (core.length >= 4) searchTerms.add(core);
+        }
+      }
+    }
+
+    // Fallback para modelos cortos con dígitos (ej. C252, B405)
+    if (searchTerms.size === 0 && /\d/.test(fullClean) && fullClean.length >= 3) {
+      searchTerms.add(fullClean);
+    }
+
+    if (searchTerms.size === 0) return [];
+    const termsArr = Array.from(searchTerms).sort((a, b) => b.length - a.length);
+
+    const classifyConsumable = (item) => {
+      const txt = `${item.clave || ''} ${item.nombre || ''} ${item.categoria || ''}`.toUpperCase();
+      if (txt.includes('TONER') || txt.includes('TÓNER') || txt.includes('CARTUCHO') || /^C?-?TN\d/i.test(item.clave || '')) {
+        return { kind: 'TONER', label: 'Tóner', icon: '🖤', priority: 40 };
+      }
+      if (txt.includes('TAMBOR') || txt.includes('DRUM') || txt.includes('UNIDAD DE IMAGEN') || txt.includes('FOTOCONDUCTOR') || /^C?-?DR\d/i.test(item.clave || '')) {
+        return { kind: 'DRUM', label: 'Tambor / Drum', icon: '🥁', priority: 35 };
+      }
+      if (txt.includes('TINTA') || txt.includes('BOTELLA') || /^C?-?BT[D\d]/i.test(item.clave || '')) {
+        return { kind: 'INK', label: 'Tinta', icon: '💧', priority: 38 };
+      }
+      if (txt.includes('FUSOR') || txt.includes('BANDA') || txt.includes('BELT') || txt.includes('RODILLO') || txt.includes('KIT')) {
+        return { kind: 'PART', label: 'Kit / Refacción', icon: '🔧', priority: 20 };
+      }
+      return { kind: 'OTHER', label: 'Consumible', icon: '📦', priority: 15 };
+    };
+
+    const matches = [];
+    for (const item of catalog) {
+      const cleanClave = this.cleanString(item.clave);
+      const cleanName = this.cleanString(item.nombre);
+      const catUpper = String(item.categoria || '').toUpperCase();
+
+      // Excluir la propia impresora/equipo si aparece en el catálogo
+      if (cleanClave === fullClean || termsArr.includes(cleanClave)) continue;
+      if (
+        (catUpper.includes('MFP') || catUpper.includes('IMPRESORA') || catUpper.includes('MULTIFUNCIONAL')) &&
+        !cleanName.includes('TONER') && !cleanName.includes('TINTA') && !cleanName.includes('TAMBOR') && !cleanName.includes('DRUM') && !cleanName.includes('CARTUCHO') && !cleanName.includes('UNIDADDEIMAGEN')
+      ) {
+        continue;
+      }
+
+      let bestScore = 0;
+      for (const term of termsArr) {
+        if (cleanName.includes(term)) {
+          // Más puntos mientras más específico/largo sea el término coincidente
+          const s = term === fullClean ? 100 : (term.length >= 7 ? 85 : 65);
+          if (s > bestScore) bestScore = s;
+        }
+      }
+
+      if (bestScore > 0) {
+        const typeInfo = classifyConsumable(item);
+        const stock = Number(item.existencias) || 0;
+        const totalScore = bestScore + typeInfo.priority + (stock > 0 ? 15 : 0);
+        matches.push({
+          ...item,
+          _compatScore: totalScore,
+          _typeInfo: typeInfo
+        });
+      }
+    }
+
+    matches.sort((a, b) => {
+      if (b._compatScore !== a._compatScore) return b._compatScore - a._compatScore;
+      return (Number(b.existencias) || 0) - (Number(a.existencias) || 0);
+    });
+
+    return matches.slice(0, 12);
+  }
 }

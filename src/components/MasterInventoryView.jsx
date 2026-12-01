@@ -5,6 +5,7 @@ import { extractSeriesFromExcel } from '../utils/excelParser.js';
 import { CheckpointService } from '../services/CheckpointService.js';
 import SpaceCollisionModal from './SpaceCollisionModal.jsx';
 import CheckpointModal from './CheckpointModal.jsx';
+import CompatibleConsumablesPanel from './CompatibleConsumablesPanel.jsx';
 
 export default function MasterInventoryView({
   allPrinters = [],
@@ -1492,6 +1493,11 @@ export default function MasterInventoryView({
                   ? '⚠️ Resolver Espacio Ocupado' 
                   : 'Confirmar Datos'}
               </button>
+            </div>
+
+            {/* Cruce Automático: Tóners, Tambores y Consumibles Compatibles */}
+            <div className="pt-2 border-t border-slate-100">
+              <CompatibleConsumablesPanel printerModel={editingPrinter.material} />
             </div>
           </form>
         </div>

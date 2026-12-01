@@ -12,6 +12,7 @@ import { getNextSpace, adjustNumericRow, adjustNumericSpace } from '../utils/loc
 import MercadoLibreScanView from './MercadoLibreScanView.jsx';
 import BajasSessionView from './BajasSessionView.jsx';
 import ConsumiblesOperatorScanView from './ConsumiblesOperatorScanView.jsx';
+import CompatibleConsumablesPanel from './CompatibleConsumablesPanel.jsx';
 import { ConsumiblesChecklistRepository } from '../services/ConsumiblesChecklistRepository.js';
 import OfflineSyncBanner from './OfflineSyncBanner.jsx';
 import useOfflineSync from '../hooks/useOfflineSync.js';
@@ -1959,6 +1960,11 @@ export default function OperatorMobileView({
                 </span>
               </button>
             </form>
+
+            {/* Cruce Automático: Tóners, Tambores y Consumibles Compatibles */}
+            <div className="mt-3">
+              <CompatibleConsumablesPanel printerModel={activePrinter.material} dark={true} />
+            </div>
 
           </div>
         </div>

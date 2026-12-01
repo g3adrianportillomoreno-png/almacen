@@ -4,6 +4,7 @@ import { WarehouseMapController } from '../controllers/WarehouseMapController.js
 import CameraScanner from './CameraScanner.jsx';
 import SimilarPrintersModal from './SimilarPrintersModal.jsx';
 import SpaceCollisionModal from './SpaceCollisionModal.jsx';
+import CompatibleConsumablesPanel from './CompatibleConsumablesPanel.jsx';
 import useBarcodeScanner from '../hooks/useBarcodeScanner.js';
 import { findSerialMatch, findSimilarCandidates, extractSerialFromScanned } from '../utils/serialMatcher.js';
 import { soundEffects, isSoundMuted, toggleSoundMute } from '../utils/soundEffects.js';
@@ -857,6 +858,11 @@ export default function EquipmentReadingView({
                 ? '⚠️ Resolver Espacio Ocupado'
                 : 'Confirmar y Asignar Ubicación'}
             </button>
+          </div>
+
+          {/* Cruce Automático: Tóners, Tambores y Consumibles Compatibles */}
+          <div className="mt-4 pt-3 border-t border-slate-100">
+            <CompatibleConsumablesPanel printerModel={activePrinter.material} />
           </div>
         </form>
       )}
