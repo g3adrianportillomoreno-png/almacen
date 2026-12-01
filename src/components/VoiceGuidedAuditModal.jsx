@@ -3,9 +3,6 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   speakText,
   stopSpeaking,
-  startListening,
-  stopListening,
-  isSpeechRecognitionSupported,
   naturalCompare
 } from '../utils/voiceAssistant.js';
 import { soundEffects } from '../utils/soundEffects.js';
@@ -14,15 +11,13 @@ import { findSerialMatch, extractSerialFromScanned } from '../utils/serialMatche
 import CameraScanner from './CameraScanner.jsx';
 
 /**
- * Asistente Guiado por Voz (Híbrido: Voz + Botones Gigantes)
+ * Asistente Guiado por Voz (Guía hablada + Botones Gigantes)
  *
  * Flujo:
  * 1. El operador escanea un producto inicial (o elige Almacén/Sección) para fijar el punto de partida.
  * 2. El sistema ordena el recorrido físico en orden natural (Almacén/Sección → Fila/Anaquel → Espacio).
  * 3. El asistente lee en voz alta el producto y su lugar y pregunta: "¿Es correcta la posición?"
- * 4. El operador contesta diciendo "Sí" o "No" (si el micrófono está activo) O tocando los 2 botones gigantes.
- * 5. Si dice "Sí" -> confirma y avanza automáticamente al siguiente lugar en orden.
- *    Si dice "No" -> abre edición rápida ahí mismo, guarda la nueva ubicación y continúa el recorrido.
+ * 4. El operador confirma o cambia tocando los 2 botones gigantes en pantalla (sin micrófono para evitar errores).
  */
 export default function VoiceGuidedAuditModal({
   isOpen,
@@ -35,7 +30,6 @@ export default function VoiceGuidedAuditModal({
   onRelocateItem
 }) {
   const isPrinters = mode === 'PRINTERS';
-  const micSupported = useMemo(() => isSpeechRecognitionSupported(), []);
 
   // Fase: 'START' (escanear producto inicial o elegir zona) | 'GUIDING' (recorrido guiado) | 'DONE'
   const [phase, setPhase] = useState('START');
@@ -48,11 +42,8 @@ export default function VoiceGuidedAuditModal({
   const [routeItems, setRouteItems] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
 
-  // Controles de voz
+  // Control de voz (solo salida hablada, sin reconocimiento de micrófono)
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-  const [micEnabled, setMicEnabled] = useState(micSupported);
-  const [isListening, setIsListening] = useState(false);
-  const [lastHeardText, setLastHeardText] = useState('');
 
   // Edición rápida cuando responde "NO, CAMBIAR"
   const [isEditingLocation, setIsEditingLocation] = useState(false);
@@ -74,7 +65,6 @@ export default function VoiceGuidedAuditModal({
     return () => {
       isMountedRef.current = false;
       stopSpeaking();
-      stopListening();
     };
   }, []);
 
@@ -82,8 +72,6 @@ export default function VoiceGuidedAuditModal({
   useEffect(() => {
     if (!isOpen) {
       stopSpeaking();
-      stopListening();
-      setIsListening(false);
       setIsEditingLocation(false);
       setIsCameraOpen(false);
     } else {
@@ -188,9 +176,6 @@ export default function VoiceGuidedAuditModal({
   // Avanzar al siguiente producto de la ruta
   const advanceToNext = useCallback(() => {
     stopSpeaking();
-    stopListening();
-    setIsListening(false);
-    setLastHeardText('');
     setIsEditingLocation(false);
 
     if (currentIndex + 1 >= routeItems.length) {
@@ -208,8 +193,6 @@ export default function VoiceGuidedAuditModal({
   const handleConfirmYes = useCallback(async () => {
     if (!currentItem || isSaving) return;
     stopSpeaking();
-    stopListening();
-    setIsListening(false);
     setIsSaving(true);
 
     try {
@@ -231,8 +214,6 @@ export default function VoiceGuidedAuditModal({
   const handleOpenChangeLocation = useCallback(() => {
     if (!currentItem) return;
     stopSpeaking();
-    stopListening();
-    setIsListening(false);
     soundEffects.playScanDuplicate();
 
     const loc = getItemLoc(currentItem);
@@ -285,58 +266,17 @@ export default function VoiceGuidedAuditModal({
     advanceToNext();
   };
 
-  // Activar escucha de micrófono para el ítem actual
-  const triggerMicListen = useCallback(() => {
-    if (!micEnabled || !micSupported || isEditingLocation || phase !== 'GUIDING') return;
-    setIsListening(true);
-    startListening({
-      onCommand: (intent, transcript) => {
-        if (!isMountedRef.current) return;
-        setLastHeardText(transcript || '');
-        setIsListening(false);
-
-        if (intent === 'YES') {
-          handleConfirmYes();
-        } else if (intent === 'NO') {
-          handleOpenChangeLocation();
-        } else if (intent === 'REPEAT') {
-          const phrase = buildSpokenPrompt(currentItem, currentIndex);
-          speakText(phrase, { onEnd: () => triggerMicListen() });
-        } else if (intent === 'STOP') {
-          setMicEnabled(false);
-          stopSpeaking();
-          stopListening();
-        }
-      },
-      onError: () => {
-        if (isMountedRef.current) setIsListening(false);
-      },
-      onEnd: () => {
-        if (isMountedRef.current) setIsListening(false);
-      }
-    });
-  }, [micEnabled, micSupported, isEditingLocation, phase, handleConfirmYes, handleOpenChangeLocation, buildSpokenPrompt, currentItem, currentIndex]);
-
-  // Al cambiar de producto en modo GUIDING, hablar automáticamente y activar micrófono
+  // Al cambiar de producto en modo GUIDING, el asistente habla en voz alta automáticamente
   useEffect(() => {
     if (!isOpen || phase !== 'GUIDING' || !currentItem || isEditingLocation) return;
 
     const phrase = buildSpokenPrompt(currentItem, currentIndex);
     if (voiceEnabled) {
-      speakText(phrase, {
-        onEnd: () => {
-          if (isMountedRef.current && micEnabled && !isEditingLocation) {
-            setTimeout(() => triggerMicListen(), 250);
-          }
-        }
-      });
-    } else if (micEnabled) {
-      setTimeout(() => triggerMicListen(), 250);
+      speakText(phrase);
     }
 
     return () => {
       stopSpeaking();
-      stopListening();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, phase, currentIndex, currentItem, isEditingLocation]);
@@ -435,7 +375,7 @@ export default function VoiceGuidedAuditModal({
               Asistente Guiado ({isPrinters ? 'Impresoras' : 'Consumibles'})
             </h2>
             <p className="text-[10px] text-indigo-300 font-bold">
-              Modo Híbrido: Voz en Orden + Botones Gigantes
+              Guía hablada en orden + Confirmación con botones
             </p>
           </div>
         </div>
@@ -458,35 +398,10 @@ export default function VoiceGuidedAuditModal({
             {voiceEnabled ? '🔊 Voz' : '🔇 Voz'}
           </button>
 
-          {micSupported && (
-            <button
-              type="button"
-              onClick={() => {
-                const next = !micEnabled;
-                setMicEnabled(next);
-                if (!next) {
-                  stopListening();
-                  setIsListening(false);
-                } else if (phase === 'GUIDING' && !isEditingLocation) {
-                  setTimeout(() => triggerMicListen(), 100);
-                }
-              }}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                micEnabled
-                  ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
-              }`}
-              title="Activar/Desactivar micrófono (Sí / No)"
-            >
-              {micEnabled ? '🎙️ Mic' : '🎙️ Off'}
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => {
               stopSpeaking();
-              stopListening();
               onClose();
             }}
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
@@ -590,11 +505,6 @@ export default function VoiceGuidedAuditModal({
                   ▶ Iniciar
                 </button>
               </div>
-              {!micSupported && (
-                <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-700/40 rounded-xl p-2.5">
-                  💡 Tu navegador no soporta micrófono continuo, pero la <strong>voz guiada + los 2 botones gigantes</strong> funcionarán al 100%.
-                </p>
-              )}
             </div>
           </div>
         )}
@@ -655,53 +565,28 @@ export default function VoiceGuidedAuditModal({
                 )}
               </div>
 
-              {/* Estado del micrófono / comandos */}
+              {/* Botones rápidos de repetir locución o saltar */}
               {!isEditingLocation && (
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
                   <button
                     type="button"
                     onClick={() => {
                       const phrase = buildSpokenPrompt(currentItem, currentIndex);
-                      speakText(phrase, {
-                        onEnd: () => {
-                          if (micEnabled) triggerMicListen();
-                        }
-                      });
+                      speakText(phrase);
                     }}
-                    className="text-xs bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold px-3 py-1.5 rounded-xl cursor-pointer"
+                    className="text-xs bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold px-3.5 py-1.5 rounded-xl cursor-pointer"
                   >
                     🔁 Repetir Voz
                   </button>
 
-                  {micSupported && micEnabled && (
-                    <button
-                      type="button"
-                      onClick={triggerMicListen}
-                      className={`text-xs font-bold px-3 py-1.5 rounded-xl border transition cursor-pointer flex items-center gap-1.5 ${
-                        isListening
-                          ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200 animate-pulse'
-                          : 'bg-slate-800 border-slate-700 text-slate-300'
-                      }`}
-                    >
-                      <span>🎙️</span>
-                      <span>{isListening ? 'Escuchando "Sí" o "No"...' : 'Tocar para hablar'}</span>
-                    </button>
-                  )}
-
                   <button
                     type="button"
                     onClick={handleSkip}
-                    className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-400 font-bold px-3 py-1.5 rounded-xl cursor-pointer"
+                    className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-400 font-bold px-3.5 py-1.5 rounded-xl cursor-pointer"
                   >
                     ⏭️ Saltar
                   </button>
                 </div>
-              )}
-
-              {lastHeardText && !isEditingLocation && (
-                <p className="text-[11px] text-center text-slate-400">
-                  Último escuchado: <span className="text-slate-200 font-mono">"{lastHeardText}"</span>
-                </p>
               )}
             </div>
 
