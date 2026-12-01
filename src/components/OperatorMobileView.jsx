@@ -13,6 +13,7 @@ import MercadoLibreScanView from './MercadoLibreScanView.jsx';
 import BajasSessionView from './BajasSessionView.jsx';
 import ConsumiblesOperatorScanView from './ConsumiblesOperatorScanView.jsx';
 import CompatibleConsumablesPanel from './CompatibleConsumablesPanel.jsx';
+import VoiceGuidedAuditModal from './VoiceGuidedAuditModal.jsx';
 import { ConsumiblesChecklistRepository } from '../services/ConsumiblesChecklistRepository.js';
 import OfflineSyncBanner from './OfflineSyncBanner.jsx';
 import useOfflineSync from '../hooks/useOfflineSync.js';
@@ -81,6 +82,9 @@ export default function OperatorMobileView({
 
   // Estado para el modal de colisión de espacio (Opción 2: Reemplazar, Intercambiar o Compartir)
   const [isCollisionModalOpen, setIsCollisionModalOpen] = useState(false);
+
+  // Asistente guiado por voz para verificación en orden de pasillos (Híbrido: Voz + Botones Gigantes)
+  const [showVoiceAssistant, setShowVoiceAssistant] = useState(false);
 
   // Filtros de estado y documento para el checklist móvil
   const [checklistStatusFilter, setChecklistStatusFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'SCANNED'
@@ -804,6 +808,17 @@ export default function OperatorMobileView({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Botón Asistente Guiado por Voz (Impresoras en orden de pasillo) */}
+          <button
+            type="button"
+            onClick={() => setShowVoiceAssistant(true)}
+            className="p-1.5 px-2.5 rounded-xl border bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white border-indigo-400/60 text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-xs"
+            title="Iniciar recorrido guiado por voz en orden de almacén, pasillo y espacio"
+          >
+            <span>🎙️</span>
+            <span className="hidden xs:inline">Voz</span>
+          </button>
+
           {/* Botón de recargar datos */}
           {onRefreshData && (
             <button
@@ -1977,6 +1992,40 @@ export default function OperatorMobileView({
         scannedCode={scannedSimilarCode}
         candidates={similarCandidates}
         onSelectCandidate={handleSelectSimilarCandidate}
+      />
+
+      {/* ASISTENTE GUIADO POR VOZ PARA VERIFICACIÓN DE IMPRESORAS EN ORDEN */}
+      <VoiceGuidedAuditModal
+        isOpen={showVoiceAssistant}
+        onClose={() => setShowVoiceAssistant(false)}
+        mode="PRINTERS"
+        items={allSystemPrinters}
+        availableWarehouses={warehouseOptions}
+        availableRows={rowOptions}
+        onConfirmPosition={async (printer) => {
+          await InventoryController.assignPrinter(printer.serial, {
+            warehouseName: printer.warehouseName || 'Almacén 1',
+            warehouseRow: printer.warehouseRow || 'Fila 1',
+            warehouseSpace: printer.warehouseSpace || '',
+            internalNumber: printer.internalNumber,
+            wasRelocated: false,
+            locationStatus: 'VERIFIED_OK'
+          });
+          if (onAssignmentSaved) onAssignmentSaved();
+        }}
+        onRelocateItem={async (printer, newLoc) => {
+          const origStr = `${printer.warehouseName || ''} > ${printer.warehouseRow || ''} [${printer.warehouseSpace || ''}]`;
+          await InventoryController.assignPrinter(printer.serial, {
+            warehouseName: newLoc.warehouseName,
+            warehouseRow: newLoc.warehouseRow,
+            warehouseSpace: newLoc.warehouseSpace,
+            internalNumber: printer.internalNumber,
+            wasRelocated: true,
+            locationStatus: 'RELOCATED',
+            originalLocation: origStr
+          });
+          if (onAssignmentSaved) onAssignmentSaved();
+        }}
       />
 
       {/* MODAL DE RESOLUCIÓN DE COLISIÓN DE ESPACIO (OPCIÓN 2) */}

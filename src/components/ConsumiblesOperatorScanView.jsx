@@ -6,6 +6,7 @@ import { ConsumiblesChecklistRepository } from '../services/ConsumiblesChecklist
 import { soundEffects } from '../utils/soundEffects.js';
 import CameraScanner from './CameraScanner.jsx';
 import PWAInstallButton from './PWAInstallButton.jsx';
+import VoiceGuidedAuditModal from './VoiceGuidedAuditModal.jsx';
 
 export default function ConsumiblesOperatorScanView({
   initialBatchId = null,
@@ -42,6 +43,9 @@ export default function ConsumiblesOperatorScanView({
   // Modificación de ubicación de partida en recepción
   const [editingItemLocation, setEditingItemLocation] = useState(null);
   const [locationEditInput, setLocationEditInput] = useState('');
+
+  // Asistente guiado por voz (Híbrido: Voz + Botones Gigantes)
+  const [showVoiceAssistant, setShowVoiceAssistant] = useState(false);
 
   // Estados para modo Catálogo y Ubicaciones
   const [catalog, setCatalog] = useState([]);
@@ -1540,15 +1544,27 @@ export default function ConsumiblesOperatorScanView({
                 <span className="text-[10px] text-blue-400 font-bold bg-blue-950/60 border border-blue-800/50 px-2 py-0.5 rounded-md">Catálogo Maestro</span>
               </label>
 
-              <button
-                type="button"
-                onClick={() => ConsumiblesController.exportExcel(catalog)}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3.5 py-1.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer"
-                title="Descargar Excel oficial de consumibles con marcas de reubicación y pestaña de movimientos"
-              >
-                <span>📥</span>
-                <span>Exportar Excel (Ubicaciones y Movimientos)</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setShowVoiceAssistant(true)}
+                  className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-black text-xs px-3.5 py-1.5 rounded-xl transition shadow-sm flex items-center gap-1.5 cursor-pointer"
+                  title="Recorrido guiado por voz en orden de anaquel y espacio (Voz + Botones Gigantes)"
+                >
+                  <span>🎙️</span>
+                  <span>Asistente Guiado</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => ConsumiblesController.exportExcel(catalog)}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3.5 py-1.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                  title="Descargar Excel oficial de consumibles con marcas de reubicación y pestaña de movimientos"
+                >
+                  <span>📥</span>
+                  <span>Exportar Excel (Ubicaciones y Movimientos)</span>
+                </button>
+              </div>
             </div>
 
             <div className="flex gap-2">
@@ -1750,6 +1766,44 @@ export default function ConsumiblesOperatorScanView({
 
         </div>
       )}
+
+      {/* ASISTENTE GUIADO POR VOZ (RECORRIDO EN ORDEN DE ANAQUELES) */}
+      <VoiceGuidedAuditModal
+        isOpen={showVoiceAssistant}
+        onClose={() => setShowVoiceAssistant(false)}
+        mode="CONSUMABLES"
+        items={catalog}
+        onConfirmPosition={async (item) => {
+          const { item: updated } = await ConsumiblesController.updateLocation(
+            item.id,
+            {
+              almacen: item.almacen || 'Principal',
+              seccion: item.seccion || '',
+              anaquel: item.anaquel || '',
+              espacio: item.espacio || ''
+            },
+            operatorName
+          );
+          if (updated) {
+            setCatalog((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+          }
+        }}
+        onRelocateItem={async (item, newLoc) => {
+          const { item: updated } = await ConsumiblesController.updateLocation(
+            item.id,
+            {
+              almacen: item.almacen || 'Principal',
+              seccion: newLoc.seccion,
+              anaquel: newLoc.anaquel,
+              espacio: newLoc.espacio
+            },
+            operatorName
+          );
+          if (updated) {
+            setCatalog((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+          }
+        }}
+      />
 
     </div>
   );
