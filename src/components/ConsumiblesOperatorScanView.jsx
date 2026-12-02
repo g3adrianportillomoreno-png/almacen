@@ -53,7 +53,12 @@ export default function ConsumiblesOperatorScanView({
   const [catalogScanInput, setCatalogScanInput] = useState('');
   const [activeCatalogItem, setActiveCatalogItem] = useState(null);
   const [unlinkedCode, setUnlinkedCode] = useState(null);
+  const [unlinkedSimilarCandidates, setUnlinkedSimilarCandidates] = useState([]);
   const [linkingSearch, setLinkingSearch] = useState('');
+
+  // Modal de vinculación obligatoria en Recepciones cuando el código no coincide al 100%
+  const [unlinkedReceptionData, setUnlinkedReceptionData] = useState(null); // { rawCode, similarItems }
+  const [receptionLinkSearch, setReceptionLinkSearch] = useState('');
   const [isEditingCatalogLocation, setIsEditingCatalogLocation] = useState(false);
   const [editSeccion, setEditSeccion] = useState('');
   const [editAnaquel, setEditAnaquel] = useState('');
@@ -125,10 +130,10 @@ export default function ConsumiblesOperatorScanView({
 
   // 3. Autoenfoque constante en el input lector
   useEffect(() => {
-    if (!isCameraActive && !capturingItem && !editingItemLocation && !unlinkedCode && !surplusWarningData && scanInputRef.current) {
+    if (!isCameraActive && !capturingItem && !editingItemLocation && !unlinkedCode && !unlinkedReceptionData && !surplusWarningData && !showVoiceAssistant && scanInputRef.current) {
       scanInputRef.current.focus();
     }
-  }, [isCameraActive, capturingItem, editingItemLocation, unlinkedCode, surplusWarningData, activeMode, selectedBatchId]);
+  }, [isCameraActive, capturingItem, editingItemLocation, unlinkedCode, unlinkedReceptionData, surplusWarningData, showVoiceAssistant, activeMode, selectedBatchId]);
 
   const showToast = (type, text) => {
     setNotification({ type, text });
@@ -195,8 +200,82 @@ export default function ConsumiblesOperatorScanView({
   }, [activeBatch, receptionFilter, batchSearchQuery]);
 
   // =========================================================================
-  // FLUJO DE RECEPCIÓN: ESCANEO Y CAPTURA CÓMODA CON CAJAS
+  // FLUJO DE RECEPCIÓN: ESCANEO, AUTOCOMPLETADO Y CAPTURA CÓMODA CON CAJAS
   // =========================================================================
+
+  // Helper para abrir la tarjeta de captura rápida de una partida seleccionada o escaneada
+  const openReceptionCaptureForItem = (matchedItem, scannedRaw = '') => {
+    if (!matchedItem) return;
+    soundEffects.playScanSuccess();
+    setCapturingItem(matchedItem);
+    setScannedBarcodeForLinking(scannedRaw || matchedItem.barcode || '');
+    setBarcodeToLinkInput(scannedRaw || matchedItem.barcode || '');
+
+    const pending = Math.max(0, (matchedItem.expectedQty || 0) - (matchedItem.scannedQty || 0));
+    const defPieces = (pending > 0 && pending <= 5) ? pending : 10;
+    const defBoxes = (pending > 0 && defPieces > 0) ? Math.max(1, Math.floor(pending / defPieces)) : 1;
+
+    setPiecesPerBox(defPieces);
+    setBoxCount(defBoxes);
+    setDirectTotalQty(defPieces * defBoxes);
+    setReceptionScanInput('');
+  };
+
+  // Búsqueda predictiva en vivo sobre las partidas del lote activo (por nombre, clave, modelo o barcode)
+  const searchBatchItemsPredictive = (rawText, itemsList = [], limit = 8) => {
+    const q = String(rawText || '').trim();
+    if (!q || !Array.isArray(itemsList) || itemsList.length === 0) return [];
+    const qLower = q.toLowerCase();
+    const qUpper = q.toUpperCase();
+    const qClean = qUpper.replace(/[^A-Z0-9]/g, '');
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+
+    const scored = [];
+    for (const it of itemsList) {
+      const code = String(it.code || '');
+      const codeUpper = code.toUpperCase();
+      const codeClean = codeUpper.replace(/[^A-Z0-9]/g, '');
+      const barcode = String(it.barcode || '');
+      const barcodeClean = barcode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const desc = String(it.description || '');
+      const descLower = desc.toLowerCase();
+      const descClean = desc.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+      let score = 0;
+      if (codeUpper === qUpper || (qClean && codeClean === qClean)) score += 2000;
+      else if (barcode && (barcode === q || (qClean && barcodeClean === qClean))) score += 1900;
+      else if (qClean.length >= 2 && codeClean.startsWith(qClean)) score += 1000;
+      else if (qClean.length >= 2 && codeClean.includes(qClean)) score += 800;
+      else if (qClean.length >= 3 && barcodeClean.includes(qClean)) score += 750;
+
+      if (descLower.includes(qLower)) score += 600;
+      else if (qClean.length >= 2 && descClean.includes(qClean)) score += 450;
+
+      if (tokens.length > 1) {
+        const allTokens = tokens.every(t => descLower.includes(t) || codeUpper.toLowerCase().includes(t) || barcode.toLowerCase().includes(t));
+        if (allTokens) score += 700;
+      }
+
+      if (score > 0) {
+        scored.push({ item: it, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map(s => s.item);
+  };
+
+  // Sugerencias en vivo mientras el operador escribe el nombre o clave en Recepciones
+  const receptionSuggestions = useMemo(() => {
+    if (!activeBatch?.items || receptionScanInput.trim().length < 2) return [];
+    return searchBatchItemsPredictive(receptionScanInput, activeBatch.items, 8);
+  }, [activeBatch, receptionScanInput]);
+
+  // Sugerencias en vivo mientras el operador escribe el nombre o clave en Catálogo y Ubicaciones
+  const catalogSuggestions = useMemo(() => {
+    if (catalog.length === 0 || catalogScanInput.trim().length < 2) return [];
+    return ConsumiblesController.searchPredictive(catalogScanInput, catalog, 8);
+  }, [catalog, catalogScanInput]);
 
   const handleProcessReceptionScan = async (codeToScan = receptionScanInput) => {
     const raw = String(codeToScan || '').trim();
@@ -204,41 +283,45 @@ export default function ConsumiblesOperatorScanView({
 
     const query = raw.toUpperCase();
     const queryClean = query.replace(/[^A-Z0-9]/g, '');
+    const variants = ConsumiblesRepository.getBarcodeVariants(raw);
+    const aliases = ConsumiblesRepository.getBarcodeAliases();
 
-    // Buscar coincidencia en el lote
+    // Resolver alias guardado (si el código de barras ya está ligado a una clave)
+    let aliasClave = null;
+    for (const v of variants) {
+      if (aliases[v]) {
+        aliasClave = String(aliases[v]).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        break;
+      }
+    }
+
     const items = activeBatch.items || [];
-    const matchedItem = items.find(it => {
-      if (it.barcode && String(it.barcode).trim() === raw) return true;
-      const cleanB = String(it.barcode || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (cleanB && cleanB === queryClean) return true;
+
+    // 1. Buscar COINCIDENCIA 100% EXACTA (por código de barras, alias ligado o clave exacta)
+    const exactMatch = items.find(it => {
       const cleanC = String(it.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (cleanC === queryClean) return true;
-      const codeUpper = String(it.code || '').toUpperCase();
-      if (codeUpper.includes(query) || query.includes(codeUpper)) return true;
+      const rawB = String(it.barcode || '').trim();
+      const cleanB = rawB.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+      if (rawB && (variants.includes(rawB) || (cleanB && variants.includes(cleanB)))) return true;
+      if (aliasClave && cleanC && cleanC === aliasClave) return true;
+      if (cleanC && cleanC === queryClean) return true;
       return false;
     });
 
-    if (!matchedItem) {
-      soundEffects.playScanError();
-      showToast('error', `❌ El código "${raw}" no pertenece al lote activo (${activeBatch.folio}).`);
-      setReceptionScanInput('');
+    if (exactMatch) {
+      openReceptionCaptureForItem(exactMatch, raw);
       return;
     }
 
-    // Coincidencia exitosa: Abrir de inmediato la tarjeta/modal de captura rápida
-    soundEffects.playScanSuccess();
-    setCapturingItem(matchedItem);
-    setScannedBarcodeForLinking(raw);
-    setBarcodeToLinkInput(raw || matchedItem.barcode || '');
-
-    // Calcular cantidad sugerida por defecto de piezas por caja y cajas
-    const pending = Math.max(0, (matchedItem.expectedQty || 0) - (matchedItem.scannedQty || 0));
-    const defPieces = (pending > 0 && pending <= 5) ? pending : 10;
-    const defBoxes = (pending > 0 && defPieces > 0) ? Math.max(1, Math.floor(pending / defPieces)) : 1;
-    
-    setPiecesPerBox(defPieces);
-    setBoxCount(defBoxes);
-    setDirectTotalQty(defPieces * defBoxes);
+    // 2. NO coincidió al 100%: buscar opciones parecidas en el lote y pedir al operador que seleccione el producto para ligarlo
+    const similarItems = searchBatchItemsPredictive(raw, items, 10);
+    soundEffects.playScanDuplicate();
+    setUnlinkedReceptionData({
+      rawCode: raw,
+      similarItems
+    });
+    setReceptionLinkSearch('');
     setReceptionScanInput('');
   };
 
@@ -498,34 +581,50 @@ export default function ConsumiblesOperatorScanView({
   const handleProcessCatalogScan = (code) => {
     if (!code || !code.trim()) return;
     const query = code.trim();
-    const predictiveMatches = ConsumiblesController.searchPredictive(query, catalog, 20);
+    const queryUpper = query.toUpperCase();
+    const queryClean = queryUpper.replace(/[^A-Z0-9]/g, '');
+    const variants = ConsumiblesRepository.getBarcodeVariants(query);
+    const aliases = ConsumiblesRepository.getBarcodeAliases();
 
-    const exactClaveMatch = predictiveMatches.find(
-      m => String(m.clave || '').trim().toUpperCase() === query.toUpperCase()
+    // 1. Coincidencia 100% exacta por Clave
+    const exactClaveMatch = catalog.find(
+      m => String(m.clave || '').trim().toUpperCase() === queryUpper ||
+           String(m.clave || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === queryClean
     );
     if (exactClaveMatch) {
       handleSelectProductCatalog(exactClaveMatch);
       return;
     }
 
-    const exactBarcodeMatch = catalog.find(
-      it => Array.isArray(it.barcodes) && it.barcodes.includes(query)
-    );
+    // 2. Coincidencia 100% exacta por Código de Barras o Alias (soporta UPC 11/12 dígitos)
+    let aliasClave = null;
+    for (const v of variants) {
+      if (aliases[v]) {
+        aliasClave = String(aliases[v]).trim().toUpperCase();
+        break;
+      }
+    }
+    const exactBarcodeMatch = catalog.find(it => {
+      if (aliasClave && String(it.clave || '').trim().toUpperCase() === aliasClave) return true;
+      if (!Array.isArray(it.barcodes)) return false;
+      return it.barcodes.some(b => {
+        const bStr = String(b).trim();
+        const bClean = bStr.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        return variants.includes(bStr) || variants.includes(bClean);
+      });
+    });
     if (exactBarcodeMatch) {
       handleSelectProductCatalog(exactBarcodeMatch);
       return;
     }
 
-    if (predictiveMatches.length === 1) {
-      handleSelectProductCatalog(predictiveMatches[0]);
-      return;
-    }
-
-    // Código nuevo sin registrar
-    soundEffects.playScanError();
+    // 3. NO coincidió al 100%: mostrar opciones parecidas para que el operador elija el producto y lo ligue
+    const predictiveMatches = ConsumiblesController.searchPredictive(query, catalog, 10);
+    soundEffects.playScanDuplicate();
     setUnlinkedCode(query);
+    setUnlinkedSimilarCandidates(predictiveMatches);
     setLinkingSearch('');
-    showToast('warning', `El código "${query}" no está en el catálogo. Puedes vincularlo a continuación.`);
+    setCatalogScanInput('');
   };
 
   return (
@@ -777,7 +876,7 @@ export default function ConsumiblesOperatorScanView({
                   ref={scanInputRef}
                   type="text"
                   autoComplete="off"
-                  placeholder="ESCANEA CON LA PISTOLA EL CÓDIGO DE BARRAS O ESCRIBE LA CLAVE..."
+                  placeholder="ESCANEA CÓDIGO DE BARRAS O ESCRIBE NOMBRE / CLAVE DEL PRODUCTO..."
                   value={receptionScanInput}
                   onChange={(e) => setReceptionScanInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -786,7 +885,7 @@ export default function ConsumiblesOperatorScanView({
                       handleProcessReceptionScan(receptionScanInput);
                     }
                   }}
-                  className="flex-1 bg-slate-950 border-2 border-purple-500/80 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/30 rounded-2xl px-4 py-3 text-sm font-mono font-black text-white uppercase outline-none placeholder-slate-500"
+                  className="flex-1 bg-slate-950 border-2 border-purple-500/80 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/30 rounded-2xl px-4 py-3 text-sm font-mono font-black text-white outline-none placeholder-slate-500"
                 />
                 <button
                   type="button"
@@ -797,6 +896,42 @@ export default function ConsumiblesOperatorScanView({
                 </button>
               </div>
 
+              {/* DESPLEGABLE PREDICTIVO EN VIVO EN RECEPCIONES (POR NOMBRE O CLAVE) */}
+              {receptionSuggestions.length > 0 && (
+                <div className="bg-slate-950 border border-purple-500/50 rounded-2xl p-2 flex flex-col gap-1.5 max-h-60 overflow-y-auto shadow-xl">
+                  <span className="text-[10px] font-black text-purple-300 uppercase px-2 pt-0.5">
+                    ✨ Coincidencias parecidas en este lote ({receptionSuggestions.length}) — toca para elegir:
+                  </span>
+                  {receptionSuggestions.map((it) => {
+                    const exp = it.expectedQty || 0;
+                    const rcv = it.scannedQty || 0;
+                    return (
+                      <button
+                        key={it.id || it.code}
+                        type="button"
+                        onClick={() => openReceptionCaptureForItem(it, it.barcode || '')}
+                        className="w-full bg-slate-900 hover:bg-purple-950/60 border border-slate-800 hover:border-purple-500/60 rounded-xl p-2.5 text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono font-black text-xs text-amber-300">{it.code}</span>
+                            {it.location && (
+                              <span className="text-[10px] text-emerald-400 font-bold">📍 {it.location}</span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-200 truncate mt-0.5">{it.description || it.code}</p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <span className="text-[11px] font-mono font-black text-purple-300 bg-purple-950/70 border border-purple-700/50 px-2 py-0.5 rounded-lg">
+                            {rcv}/{exp}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setIsCameraActive(!isCameraActive)}
@@ -805,6 +940,135 @@ export default function ConsumiblesOperatorScanView({
                 <span>📷</span>
                 <span>{isCameraActive ? 'Cerrar Cámara' : 'Abrir Cámara con Lector de Barras'}</span>
               </button>
+            </div>
+          )}
+
+          {/* MODAL OBLIGATORIO DE SELECCIÓN Y VINCULACIÓN EN RECEPCIONES (CUANDO NO COINCIDE 100%) */}
+          {unlinkedReceptionData && activeBatch && (
+            <div className="fixed inset-0 z-55 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
+              <div className="bg-slate-900 border-2 border-amber-500 w-full max-w-lg rounded-3xl p-5 shadow-2xl flex flex-col gap-3 text-white animate-in zoom-in-95">
+                <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2.5">
+                  <div>
+                    <span className="text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full">
+                      Sin coincidencia exacta al 100%
+                    </span>
+                    <h3 className="text-sm sm:text-base font-black text-white mt-1">
+                      Selecciona el producto para ligar este código
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnlinkedReceptionData(null);
+                      setReceptionLinkSearch('');
+                    }}
+                    className="text-slate-400 hover:text-white font-bold text-lg p-1"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="bg-slate-950 p-3 rounded-2xl border border-slate-800 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold block">Código leído con la pistola:</span>
+                    <p className="font-mono font-black text-amber-400 text-sm">{unlinkedReceptionData.rawCode}</p>
+                  </div>
+                  <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950/60 border border-emerald-700/50 px-2 py-1 rounded-lg">
+                    Se ligará al elegir
+                  </span>
+                </div>
+
+                {/* Buscador en vivo por nombre o clave dentro del lote */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold text-slate-300">
+                    Escribe el nombre o clave del producto si no aparece arriba:
+                  </label>
+                  <input
+                    type="text"
+                    value={receptionLinkSearch}
+                    onChange={(e) => setReceptionLinkSearch(e.target.value)}
+                    placeholder="Ej. toner, drum, tinta cyan, TN920..."
+                    className="bg-slate-950 border-2 border-purple-500/60 focus:border-purple-400 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white outline-none"
+                    autoFocus
+                  />
+                </div>
+
+                {/* Lista de opciones parecidas / filtradas del lote */}
+                <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto pr-1">
+                  {(() => {
+                    const listToDisplay = receptionLinkSearch.trim().length > 0
+                      ? searchBatchItemsPredictive(receptionLinkSearch, activeBatch.items || [], 15)
+                      : (unlinkedReceptionData.similarItems.length > 0
+                          ? unlinkedReceptionData.similarItems
+                          : (activeBatch.items || []).slice(0, 15));
+
+                    if (listToDisplay.length === 0) {
+                      return (
+                        <p className="text-xs text-slate-400 text-center py-4 italic">
+                          No se encontraron partidas parecidas en este lote con "{receptionLinkSearch}".
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <>
+                        <span className="text-[10px] font-black text-slate-400 uppercase px-1">
+                          {receptionLinkSearch.trim().length > 0
+                            ? `Resultados en el lote (${listToDisplay.length}):`
+                            : unlinkedReceptionData.similarItems.length > 0
+                            ? `✨ Opciones parecidas detectadas (${listToDisplay.length}):`
+                            : `Partidas de este lote (elige cuál corresponde):`}
+                        </span>
+                        {listToDisplay.map((it) => (
+                          <button
+                            key={it.id || it.code}
+                            type="button"
+                            onClick={async () => {
+                              const rawCode = unlinkedReceptionData.rawCode;
+                              if (rawCode && it.code) {
+                                try {
+                                  await ConsumiblesRepository.linkBarcodeToConsumible(rawCode, it.code);
+                                } catch (e) {
+                                  console.warn('Error ligando barcode desde recepción:', e);
+                                }
+                              }
+                              setUnlinkedReceptionData(null);
+                              setReceptionLinkSearch('');
+                              showToast('success', `✓ Código "${rawCode}" ligado a ${it.code}. Ahora captura las cajas.`);
+                              openReceptionCaptureForItem(it, rawCode);
+                            }}
+                            className="bg-slate-800/90 hover:bg-purple-900/50 p-3 rounded-2xl border border-slate-700 hover:border-purple-400 text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-black text-amber-300 text-xs">{it.code}</span>
+                                <span className="text-[10px] font-mono text-purple-300 bg-purple-950 px-1.5 py-0.5 rounded">
+                                  {it.scannedQty || 0}/{it.expectedQty || 0} pzas
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-200 truncate mt-0.5">{it.description || it.code}</p>
+                            </div>
+                            <span className="shrink-0 bg-emerald-600 text-white text-[10px] font-black px-2.5 py-1.5 rounded-xl">
+                              + Ligar y Recibir
+                            </span>
+                          </button>
+                        ))}
+                      </>
+                    );
+                  })()}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlinkedReceptionData(null);
+                    setReceptionLinkSearch('');
+                  }}
+                  className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
             </div>
           )}
 
@@ -1570,7 +1834,7 @@ export default function ConsumiblesOperatorScanView({
             <div className="flex gap-2">
               <input
                 type="text"
-                placeholder="ESCANEA O ESCRIBE LA CLAVE O MODELO..."
+                placeholder="ESCANEA CÓDIGO O ESCRIBE NOMBRE / CLAVE DEL PRODUCTO..."
                 value={catalogScanInput}
                 onChange={(e) => setCatalogScanInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -1579,16 +1843,48 @@ export default function ConsumiblesOperatorScanView({
                     handleProcessCatalogScan(catalogScanInput);
                   }
                 }}
-                className="flex-1 bg-slate-950 border-2 border-blue-500 rounded-2xl px-4 py-3 text-sm font-mono font-black text-white uppercase outline-none"
+                className="flex-1 bg-slate-950 border-2 border-blue-500 rounded-2xl px-4 py-3 text-sm font-mono font-black text-white outline-none"
               />
               <button
                 type="button"
                 onClick={() => handleProcessCatalogScan(catalogScanInput)}
-                className="bg-blue-600 hover:bg-blue-500 text-white font-black px-5 rounded-2xl text-xs transition"
+                className="bg-blue-600 hover:bg-blue-500 text-white font-black px-5 rounded-2xl text-xs transition cursor-pointer"
               >
                 Buscar
               </button>
             </div>
+
+            {/* DESPLEGABLE PREDICTIVO EN VIVO EN CATÁLOGO (POR NOMBRE, DESCRIPCIÓN O CLAVE) */}
+            {catalogSuggestions.length > 0 && (
+              <div className="bg-slate-950 border border-blue-500/50 rounded-2xl p-2 flex flex-col gap-1.5 max-h-64 overflow-y-auto shadow-xl">
+                <span className="text-[10px] font-black text-blue-300 uppercase px-2 pt-0.5">
+                  ✨ Productos parecidos ({catalogSuggestions.length}) — toca para abrir:
+                </span>
+                {catalogSuggestions.map((it) => (
+                  <button
+                    key={it.id || it.clave}
+                    type="button"
+                    onClick={() => handleSelectProductCatalog(it)}
+                    className="w-full bg-slate-900 hover:bg-blue-950/60 border border-slate-800 hover:border-blue-500/60 rounded-xl p-2.5 text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono font-black text-xs text-amber-300">{it.clave}</span>
+                        <span className="text-[10px] text-emerald-400 font-bold">
+                          📍 {it.seccion || 'S/N'} [{it.anaquel || 'S/N'} - {it.espacio || 'S/N'}]
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-200 truncate mt-0.5">
+                        {it.nombre || it.modelo || it.descripcion || it.clave}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[11px] font-mono font-black text-blue-300 bg-blue-950/70 border border-blue-700/50 px-2 py-0.5 rounded-lg">
+                      {it.existencias ?? 0} pzas
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* TARJETA DE PRODUCTO ACTIVO EN MODO CATÁLOGO */}
@@ -1600,7 +1896,7 @@ export default function ConsumiblesOperatorScanView({
                     {activeCatalogItem.clave}
                   </span>
                   <h3 className="text-base font-black text-white mt-1">
-                    {activeCatalogItem.modelo || activeCatalogItem.descripcion}
+                    {activeCatalogItem.nombre || activeCatalogItem.modelo || activeCatalogItem.descripcion}
                   </h3>
                 </div>
                 <button
@@ -1702,61 +1998,124 @@ export default function ConsumiblesOperatorScanView({
             </div>
           )}
 
-          {/* MODAL PARA VINCULAR CÓDIGO NUEVO A UN CONSUMIBLE */}
+          {/* MODAL OBLIGATORIO DE SELECCIÓN Y VINCULACIÓN EN CATÁLOGO (CUANDO NO COINCIDE 100%) */}
           {unlinkedCode && (
-            <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="bg-slate-900 border border-amber-500 w-full max-w-md rounded-3xl p-5 shadow-2xl flex flex-col gap-3 text-white">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <h3 className="text-sm font-black text-amber-300">Vincular Código Nuevo al Catálogo</h3>
-                  <button type="button" onClick={() => setUnlinkedCode(null)} className="text-slate-400 hover:text-white">✕</button>
+            <div className="fixed inset-0 z-55 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
+              <div className="bg-slate-900 border-2 border-amber-500 w-full max-w-lg rounded-3xl p-5 shadow-2xl flex flex-col gap-3 text-white animate-in zoom-in-95">
+                <div className="flex items-start justify-between border-b border-slate-800 pb-2.5">
+                  <div>
+                    <span className="text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full">
+                      Sin coincidencia exacta al 100%
+                    </span>
+                    <h3 className="text-sm sm:text-base font-black text-white mt-1">
+                      Selecciona cuál es el producto para ligar este código
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnlinkedCode(null);
+                      setUnlinkedSimilarCandidates([]);
+                      setLinkingSearch('');
+                    }}
+                    className="text-slate-400 hover:text-white font-bold text-lg p-1"
+                  >
+                    ✕
+                  </button>
                 </div>
 
-                <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs">
-                  <span className="text-slate-400 text-[10px] uppercase font-bold">Código Escaneado:</span>
-                  <p className="font-mono font-black text-amber-400 text-sm">{unlinkedCode}</p>
+                <div className="bg-slate-950 p-3 rounded-2xl border border-slate-800 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Código Escaneado:</span>
+                    <p className="font-mono font-black text-amber-400 text-sm">{unlinkedCode}</p>
+                  </div>
+                  <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950/60 border border-emerald-700/50 px-2 py-1 rounded-lg">
+                    Se ligará al elegir
+                  </span>
                 </div>
 
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-1.5">
                   <label className="text-xs font-bold text-slate-300">
-                    Busca la Clave o Producto al que pertenece:
+                    Escribe el nombre o clave del producto al que pertenece:
                   </label>
                   <input
                     type="text"
                     value={linkingSearch}
                     onChange={(e) => setLinkingSearch(e.target.value)}
-                    placeholder="Escribe la clave (ej. TN-450, HP 85A)..."
-                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
+                    placeholder="Ej. toner brother, tinta cyan, TN920, DR820..."
+                    className="bg-slate-950 border-2 border-blue-500/60 focus:border-blue-400 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white outline-none"
                     autoFocus
                   />
                 </div>
 
-                <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
-                  {ConsumiblesController.searchPredictive(linkingSearch, catalog, 6).map(it => (
-                    <button
-                      key={it.id}
-                      type="button"
-                      onClick={async () => {
-                        await ConsumiblesRepository.linkBarcodeToConsumible(unlinkedCode, it.clave);
-                        soundEffects.playScanSuccess();
-                        showToast('success', `✓ Código vinculado a ${it.clave}`);
-                        setUnlinkedCode(null);
-                        loadCatalogData();
-                      }}
-                      className="bg-slate-800/80 hover:bg-slate-700 p-2.5 rounded-xl border border-slate-700 text-left flex items-center justify-between cursor-pointer"
-                    >
-                      <div>
-                        <span className="font-mono font-bold text-amber-300 text-xs">{it.clave}</span>
-                        <p className="text-[11px] text-slate-300 truncate max-w-[200px]">{it.modelo || it.descripcion}</p>
-                      </div>
-                      <span className="text-emerald-400 text-xs font-bold">+ Vincular</span>
-                    </button>
-                  ))}
+                <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto pr-1">
+                  {(() => {
+                    const results = linkingSearch.trim().length > 0
+                      ? ConsumiblesController.searchPredictive(linkingSearch, catalog, 12)
+                      : unlinkedSimilarCandidates;
+
+                    if (results.length === 0) {
+                      return (
+                        <p className="text-xs text-slate-400 text-center py-4 italic">
+                          {linkingSearch.trim().length > 0
+                            ? `No se encontraron productos con "${linkingSearch}".`
+                            : 'Escribe arriba el nombre o clave del producto para buscarlo y ligarlo.'}
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <>
+                        <span className="text-[10px] font-black text-slate-400 uppercase px-1">
+                          {linkingSearch.trim().length > 0
+                            ? `Productos encontrados (${results.length}):`
+                            : `✨ Opciones parecidas sugeridas (${results.length}):`}
+                        </span>
+                        {results.map(it => (
+                          <button
+                            key={it.id || it.clave}
+                            type="button"
+                            onClick={async () => {
+                              const linked = await ConsumiblesRepository.linkBarcodeToConsumible(unlinkedCode, it.clave);
+                              soundEffects.playScanSuccess();
+                              showToast('success', `✓ Código "${unlinkedCode}" ligado permanentemente a ${it.clave}`);
+                              setUnlinkedCode(null);
+                              setUnlinkedSimilarCandidates([]);
+                              setLinkingSearch('');
+                              await loadCatalogData();
+                              handleSelectProductCatalog(linked || it);
+                            }}
+                            className="bg-slate-800/90 hover:bg-blue-950/60 p-3 rounded-2xl border border-slate-700 hover:border-blue-400 text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-black text-amber-300 text-xs">{it.clave}</span>
+                                <span className="text-[10px] text-emerald-400 font-bold">
+                                  📍 {it.seccion || 'S/N'} [{it.anaquel || 'S/N'} - {it.espacio || 'S/N'}]
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-200 truncate mt-0.5">
+                                {it.nombre || it.modelo || it.descripcion || it.clave}
+                              </p>
+                            </div>
+                            <span className="shrink-0 bg-emerald-600 text-white text-[10px] font-black px-2.5 py-1.5 rounded-xl">
+                              + Seleccionar y Ligar
+                            </span>
+                          </button>
+                        ))}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setUnlinkedCode(null)}
-                  className="w-full py-2 bg-slate-800 text-slate-400 hover:text-white font-bold rounded-xl text-xs mt-2"
+                  onClick={() => {
+                    setUnlinkedCode(null);
+                    setUnlinkedSimilarCandidates([]);
+                    setLinkingSearch('');
+                  }}
+                  className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs mt-1 cursor-pointer"
                 >
                   Cancelar
                 </button>

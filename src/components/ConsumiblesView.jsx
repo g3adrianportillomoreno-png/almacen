@@ -22,6 +22,10 @@ export default function ConsumiblesView() {
   // Modal para editar consumible
   const [editingItem, setEditingItem] = useState(null);
 
+  // Modal de selección obligatoria y vinculación cuando un código escaneado no coincide al 100%
+  const [unlinkedScanData, setUnlinkedScanData] = useState(null); // { rawCode, candidates }
+  const [linkSearchQuery, setLinkSearchQuery] = useState('');
+
   // Paginación para carga rápida (50 registros por página por defecto)
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -154,40 +158,67 @@ export default function ConsumiblesView() {
     }
   };
 
+  // Sugerencias predictivas en tiempo real al escribir nombre o clave en la barra de escaneo
+  const scanSuggestions = useMemo(() => {
+    if (catalog.length === 0 || scanInput.trim().length < 2) return [];
+    return ConsumiblesController.searchPredictive(scanInput, catalog, 8);
+  }, [catalog, scanInput]);
+
   // Manejador de escaneo rápido / búsqueda por código de barras
   const handleScanSubmit = (e) => {
     e.preventDefault();
-    if (!scanInput.trim()) return;
+    const raw = scanInput.trim();
+    if (!raw) return;
 
-    const { match, candidates, matchedByBarcode } = ConsumiblesController.findMatch(scanInput, catalog);
-    if (match) {
+    const rawUpper = raw.toUpperCase();
+    const rawClean = rawUpper.replace(/[^A-Z0-9]/g, '');
+    const variants = ConsumiblesRepository.getBarcodeVariants(raw);
+    const aliases = ConsumiblesRepository.getBarcodeAliases();
+
+    // 1. Coincidencia 100% exacta por Clave
+    const exactByClave = catalog.find(
+      it => String(it.clave || '').trim().toUpperCase() === rawUpper ||
+            String(it.clave || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === rawClean
+    );
+    if (exactByClave) {
       soundEffects.playScanSuccess();
-      setHighlightedItem(match);
-      const barcodeNote = matchedByBarcode ? ` (por código de barras ${scanInput.trim()})` : '';
-      showToast('success', `✓ Encontrado: ${match.clave}${barcodeNote} - Ubicación: ${match.seccion || 'N/A'} [${match.anaquel || 'N/A'}]`);
+      setHighlightedItem(exactByClave);
+      showToast('success', `✓ Encontrado: ${exactByClave.clave} - Ubicación: ${exactByClave.seccion || 'N/A'} [${exactByClave.anaquel || 'N/A'}]`);
       setScanInput('');
-    } else {
-      soundEffects.playScanError();
-      const codeToLink = scanInput.trim();
-      const confirmLink = window.confirm(
-        `El código "${codeToLink}" no está registrado todavía.\n\n¿Deseas vincularlo ahora a un consumible existente (ej. IK03847)?`
-      );
-      if (confirmLink) {
-        const targetClave = window.prompt(`Introduce la clave del consumible a vincular con "${codeToLink}" (ej. IK03847):`);
-        if (targetClave && targetClave.trim()) {
-          ConsumiblesController.linkBarcode(codeToLink, targetClave.trim()).then(updated => {
-            if (updated) {
-              setCatalog(prev => prev.map(c => c.id === updated.id ? updated : c));
-              setHighlightedItem(updated);
-              showToast('success', `✓ ¡Código ${codeToLink} vinculado permanentemente a ${updated.clave}!`);
-            } else {
-              showToast('error', `No se encontró ningún consumible con clave "${targetClave}".`);
-            }
-          });
-        }
-      }
-      setScanInput('');
+      return;
     }
+
+    // 2. Coincidencia 100% exacta por Código de Barras o Alias (soporta UPC 11/12 dígitos)
+    let aliasClave = null;
+    for (const v of variants) {
+      if (aliases[v]) {
+        aliasClave = String(aliases[v]).trim().toUpperCase();
+        break;
+      }
+    }
+    const exactByBarcode = catalog.find(it => {
+      if (aliasClave && String(it.clave || '').trim().toUpperCase() === aliasClave) return true;
+      if (!Array.isArray(it.barcodes)) return false;
+      return it.barcodes.some(b => {
+        const bStr = String(b).trim();
+        const bClean = bStr.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        return variants.includes(bStr) || variants.includes(bClean);
+      });
+    });
+    if (exactByBarcode) {
+      soundEffects.playScanSuccess();
+      setHighlightedItem(exactByBarcode);
+      showToast('success', `✓ Encontrado: ${exactByBarcode.clave} (por código de barras ${raw}) - Ubicación: ${exactByBarcode.seccion || 'N/A'} [${exactByBarcode.anaquel || 'N/A'}]`);
+      setScanInput('');
+      return;
+    }
+
+    // 3. NO coincidió al 100%: mostrar modal con opciones parecidas para seleccionar y ligar obligatoriamente
+    const candidates = ConsumiblesController.searchPredictive(raw, catalog, 10);
+    soundEffects.playScanDuplicate();
+    setUnlinkedScanData({ rawCode: raw, candidates });
+    setLinkSearchQuery('');
+    setScanInput('');
   };
 
   // Subir y procesar archivo Excel
@@ -456,7 +487,7 @@ export default function ConsumiblesView() {
                 ref={scanInputRef}
                 type="text"
                 autoComplete="off"
-                placeholder="Escanea aquí con la pistola lectora o escribe la clave (ej. C-TN227BK, 16295, 105A)..."
+                placeholder="Escanea código de barras o escribe nombre / clave del producto (ej. toner 920, tinta cyan, TN920XXL)..."
                 value={scanInput}
                 onChange={(e) => setScanInput(e.target.value)}
                 className="w-full bg-white text-slate-900 placeholder:text-slate-400 border-2 border-rose-300 focus:border-rose-400 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none shadow-inner"
@@ -469,6 +500,41 @@ export default function ConsumiblesView() {
                 >
                   ✕
                 </button>
+              )}
+
+              {/* DESPLEGABLE PREDICTIVO EN TIEMPO REAL POR NOMBRE O CLAVE */}
+              {scanSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white border-2 border-rose-300 rounded-2xl shadow-2xl p-2 flex flex-col gap-1 max-h-72 overflow-y-auto text-slate-900">
+                  <span className="text-[10px] font-black text-rose-700 uppercase px-2 py-0.5">
+                    ✨ Opciones parecidas ({scanSuggestions.length}) — haz clic para seleccionar:
+                  </span>
+                  {scanSuggestions.map((it) => (
+                    <button
+                      key={it.id || it.clave}
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playScanSuccess();
+                        setHighlightedItem(it);
+                        setScanInput('');
+                        showToast('success', `✓ Seleccionado: ${it.clave} - Ubicación: ${it.seccion || 'N/A'} [${it.anaquel || 'N/A'}]`);
+                      }}
+                      className="w-full hover:bg-rose-50 border border-slate-100 hover:border-rose-200 rounded-xl p-2 text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-black text-xs text-slate-900">{it.clave}</span>
+                          <span className="text-[10px] text-emerald-700 font-bold">
+                            📍 {it.seccion || 'S/N'} [{it.anaquel || 'S/N'} - {it.espacio || 'S/N'}]
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 truncate mt-0.5">{it.nombre}</p>
+                      </div>
+                      <span className="shrink-0 font-mono font-bold text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">
+                        {it.existencias ?? 0} pzas
+                      </span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
             <button
@@ -875,6 +941,128 @@ export default function ConsumiblesView() {
           </div>
         )}
       </div>
+
+      {/* MODAL OBLIGATORIO DE SELECCIÓN Y VINCULACIÓN DE CÓDIGO NO EXACTO */}
+      {unlinkedScanData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/75 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border-2 border-amber-500 overflow-hidden flex flex-col">
+            <div className="bg-slate-900 text-white p-4 flex justify-between items-start gap-2">
+              <div>
+                <span className="text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full">
+                  Sin coincidencia exacta al 100%
+                </span>
+                <h3 className="font-black text-sm mt-1">Selecciona el producto para ligar este código</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnlinkedScanData(null);
+                  setLinkSearchQuery('');
+                }}
+                className="text-white/70 hover:text-white font-bold text-lg"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-4 flex flex-col gap-3 text-xs">
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-bold text-amber-700 uppercase block">Código leído:</span>
+                  <span className="font-mono font-black text-sm text-slate-900">{unlinkedScanData.rawCode}</span>
+                </div>
+                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-1 rounded-lg">
+                  Se ligará al elegir
+                </span>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Escribe el nombre o clave del producto al que pertenece:
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={linkSearchQuery}
+                  onChange={(e) => setLinkSearchQuery(e.target.value)}
+                  placeholder="Ej. toner brother, tinta cyan, TN920, DR820..."
+                  className="w-full p-2.5 border-2 border-slate-300 focus:border-red-500 rounded-xl outline-none font-bold text-slate-800"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-1">
+                {(() => {
+                  const list = linkSearchQuery.trim().length > 0
+                    ? ConsumiblesController.searchPredictive(linkSearchQuery, catalog, 12)
+                    : unlinkedScanData.candidates;
+
+                  if (list.length === 0) {
+                    return (
+                      <p className="text-slate-400 text-center py-4 italic">
+                        {linkSearchQuery.trim().length > 0
+                          ? `No se encontraron consumibles con "${linkSearchQuery}".`
+                          : 'Escribe arriba el nombre o clave del producto para buscarlo y ligarlo.'}
+                      </p>
+                    );
+                  }
+
+                  return (
+                    <>
+                      <span className="text-[10px] font-black text-slate-500 uppercase px-1">
+                        {linkSearchQuery.trim().length > 0
+                          ? `Productos encontrados (${list.length}):`
+                          : `✨ Opciones parecidas sugeridas (${list.length}):`}
+                      </span>
+                      {list.map((it) => (
+                        <button
+                          key={it.id || it.clave}
+                          type="button"
+                          onClick={async () => {
+                            const updated = await ConsumiblesController.linkBarcode(unlinkedScanData.rawCode, it.clave);
+                            if (updated) {
+                              setCatalog(prev => prev.map(c => c.id === updated.id ? updated : c));
+                              setHighlightedItem(updated);
+                              soundEffects.playScanSuccess();
+                              showToast('success', `✓ ¡Código "${unlinkedScanData.rawCode}" ligado permanentemente a ${updated.clave}!`);
+                            }
+                            setUnlinkedScanData(null);
+                            setLinkSearchQuery('');
+                          }}
+                          className="w-full bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-400 rounded-xl p-2.5 text-left flex items-center justify-between gap-2 transition cursor-pointer"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono font-black text-slate-900">{it.clave}</span>
+                              <span className="text-[10px] text-emerald-700 font-bold">
+                                📍 {it.seccion || 'S/N'} [{it.anaquel || 'S/N'} - {it.espacio || 'S/N'}]
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 truncate mt-0.5">{it.nombre}</p>
+                          </div>
+                          <span className="shrink-0 bg-emerald-600 text-white text-[10px] font-black px-2.5 py-1.5 rounded-lg">
+                            + Seleccionar y Ligar
+                          </span>
+                        </button>
+                      ))}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUnlinkedScanData(null);
+                  setLinkSearchQuery('');
+                }}
+                className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE EDICIÓN RÁPIDA DE CONSUMIBLE */}
       {editingItem && (
