@@ -8,6 +8,7 @@ import WarehouseAssignmentView from './WarehouseAssignmentView.jsx';
 import CheckpointModal from './CheckpointModal.jsx';
 import { CheckpointService } from '../services/CheckpointService.js';
 import BajasTableViewModal from './BajasTableViewModal.jsx';
+import AuditarSalidasModal from './AuditarSalidasModal.jsx';
 import { ConsumiblesChecklistRepository } from '../services/ConsumiblesChecklistRepository.js';
 
 export default function HomeView({ 
@@ -76,6 +77,9 @@ export default function HomeView({
 
   // Modal para consultar tabla de bajas en pantalla de un lote sin descargar
   const [selectedBatchForBajasView, setSelectedBatchForBajasView] = useState(null);
+
+  // Modal de Auditoría de Salidas (validar PDF/Excel contra bajas + escaneo físico + Excel)
+  const [showAuditarSalidasModal, setShowAuditarSalidasModal] = useState(false);
 
   // Buscador por modelo en la pantalla principal
   const [quickModelQuery, setQuickModelQuery] = useState('');
@@ -637,7 +641,7 @@ export default function HomeView({
       </div>
 
       {/* FILA SUPERIOR: SUBIR DOCUMENTO, ESTADO DE CHECKLIST Y RESUMEN RÁPIDO */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 w-full">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 w-full">
         {/* Input invisible para el archivo (permite seleccionar varios documentos a la vez) */}
         <input 
           type="file" 
@@ -692,6 +696,26 @@ export default function HomeView({
             <span>Descargar plantilla Excel (Modelo y Serie)</span>
           </button>
         </div>
+
+        {/* Botón: Auditar Salidas (Validar PDF/Excel contra Bajas + Escaneo Físico) */}
+        <button
+          type="button"
+          onClick={() => setShowAuditarSalidasModal(true)}
+          className="flex items-center gap-3.5 bg-gradient-to-br from-rose-50 to-white border border-rose-200 hover:border-rose-400 p-4 rounded-xl shadow-xs hover:shadow-sm transition-all group text-left cursor-pointer self-start"
+          title="Subir PDF o Excel de salidas para validar contra bajas del sistema, verificar máquinas en físico y descargar Excel"
+        >
+          <div className="w-11 h-11 bg-rose-100 text-rose-700 rounded-lg flex items-center justify-center group-hover:bg-rose-600 group-hover:text-white transition-colors shrink-0 text-xl">
+            🔍
+          </div>
+          <div className="flex-1 min-w-0">
+            <span className="text-sm font-bold text-slate-800 group-hover:text-rose-700 block truncate">
+              Auditar Salidas
+            </span>
+            <span className="text-xs text-slate-500 block mt-0.5 font-normal">
+              Valida PDF/Excel contra bajas, verifica en físico y descarga reporte
+            </span>
+          </div>
+        </button>
 
         {/* Indicador de Disponibilidad de Checklist */}
         {hasAvailableChecklist ? (
@@ -1985,6 +2009,13 @@ export default function HomeView({
         subtitle={selectedBatchForBajasView?.cleanName || selectedBatchForBajasView?.name || ''}
         items={(selectedBatchForBajasView?.expectedSeries || []).filter(p => p.isBaja || p.status === 'BAJA')}
         batchDetails={selectedBatchForBajasView}
+      />
+
+      {/* Modal de Auditoría de Salidas */}
+      <AuditarSalidasModal
+        isOpen={showAuditarSalidasModal}
+        onClose={() => setShowAuditarSalidasModal(false)}
+        batches={batches}
       />
 
     </div>
