@@ -1136,6 +1136,89 @@ export function parseSeriesFromText(rawText) {
   return items;
 }
 
+/**
+ * Parser especializado para documentos multipágina de SANTI (SALIDA TRASPASO / ENTRADA TRASPASO)
+ * que contienen bloques "N° serie" continuados en hojas siguientes sin repetir el encabezado "N° serie".
+ * Ignora automáticamente hojas de consumibles sin números de serie (como la hoja 1 de tóners IK...).
+ */
+export function extractSantiTraspasoSeries(fullText) {
+  if (!fullText) return [];
+  const hasTraspasoMarker = /SALIDA\s+TRASPASO|ENTRADA\s+TRASPASO|N[°º]\s*serie/i.test(fullText);
+  if (!hasTraspasoMarker) return [];
+
+  const lines = String(fullText).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const results = [];
+  const seen = new Set();
+
+  let currentModel = 'Equipo';
+  let inSerialSection = false;
+
+  const isHeaderOrNoiseLine = (line) => {
+    return (
+      /^(?:Origen|Destino|Doc\.?\s*referencia|Clave\s+Nombre|Zona\s+Secci[oó]n|FOLIO|FECHA|ALMAC[EÉ]N|ESTATUS|Confirmado|Principal|Mercado\s*Libre|CDM-HOLDING|SALIDA\s+TRASPASO|ENTRADA\s+TRASPASO|DATOS\s+ADICIONALES|Referencia:|Av\.?\s*Revolucion|Ciudad\s+de\s+Mexico|Fecha\s+y\s+hora|Recibe|Entrega|Powered\s+by|santi)/i.test(line) ||
+      /^CIG\d{6}[A-Z0-9]{3}$/i.test(line) || // RFC de CDM
+      /^\d{2}\/\d{2}\/\d{4}/.test(line) || // Fechas
+      /^\d{1,6}$/.test(line) // Folios cortos o cantidades sueltas
+    );
+  };
+
+  for (const line of lines) {
+    // 1. Detectar encabezado "N° serie"
+    if (/^N[°ºo.]*\s*serie$/i.test(line)) {
+      inSerialSection = true;
+      continue;
+    }
+
+    // 2. Ignorar encabezados repetidos en cada página sin perder inSerialSection ni currentModel
+    if (isHeaderOrNoiseLine(line)) {
+      continue;
+    }
+
+    // 3. Detectar inicio de una nueva partida de producto (ej. "MFCT4500DW Multifuncional..." o "IK01139 Cartucho...")
+    const productLineMatch = line.match(/^([A-Z0-9-]{4,20})\s+(.+)$/i);
+    if (productLineMatch) {
+      const codeToken = productLineMatch[1].toUpperCase();
+      const restText = productLineMatch[2];
+      // Primero detectar impresoras / multifuncionales (incluyendo "Inyeccion de tinta")
+      if (
+        /Multifuncional|Impresora|Esc[aá]ner|Scanner|modelo\s+[A-Z0-9-]+/i.test(restText) ||
+        /^(?:MFC|DCP|HL|ADS|LT|WC|B\d|C\d)/i.test(codeToken)
+      ) {
+        currentModel = codeToken;
+        inSerialSection = false;
+        continue;
+      }
+      // Si es una clave de consumible (ej. IK01139) o cartucho sin series
+      if (/^IK\d{4,}/i.test(codeToken) || /Cartucho|Toner|Tambor|KIT\s+DE/i.test(restText)) {
+        inSerialSection = false;
+        continue;
+      }
+    }
+
+    // 4. Si estamos dentro de una sección de series (incluyendo continuaciones en hojas siguientes), capturar cada serie válida
+    if (inSerialSection) {
+      const cleanToken = line.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      // Validar serie real: mínimo 8 caracteres alfanuméricos con al menos 4 dígitos, sin ser RFC ni encabezado
+      const digitCount = (cleanToken.match(/\d/g) || []).length;
+      if (
+        cleanToken.length >= 8 &&
+        cleanToken.length <= 22 &&
+        digitCount >= 4 &&
+        !/^CIG\d{6}/i.test(cleanToken) &&
+        !seen.has(cleanToken)
+      ) {
+        seen.add(cleanToken);
+        results.push({
+          serial: cleanToken,
+          material: currentModel
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
 export async function extractSeriesFromPDF(file, onProgress = null) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1198,6 +1281,15 @@ export async function extractSeriesFromPDF(file, onProgress = null) {
 
           const pageLineText = reconstructLinesFromTextItems(textContent.items);
           fullReconstructedText += pageLineText + "\n";
+        }
+
+        // Subpaso 2A: Verificar si es un documento multipágina SANTI (SALIDA TRASPASO / ENTRADA TRASPASO con N° serie)
+        // Esto garantiza capturar el 100% de las hojas continuadas (ej. hojas 2, 3 y 4) ignorando hojas de consumibles
+        const santiTraspasoItems = extractSantiTraspasoSeries(fullReconstructedText);
+        if (santiTraspasoItems.length > 0 && santiTraspasoItems.length >= tabularItems.length) {
+          console.log(`Extracción SANTI Traspaso exitosa: detectados ${santiTraspasoItems.length} equipos con sus modelos.`);
+          resolve(santiTraspasoItems);
+          return;
         }
 
         if (tabularItems.length > 0) {
