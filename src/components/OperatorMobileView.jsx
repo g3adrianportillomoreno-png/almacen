@@ -231,32 +231,39 @@ export default function OperatorMobileView({
     return Array.from(set).filter(Boolean).sort();
   }, [availableWarehouses, allSystemPrinters, selectedWarehouse, operatorSequence.warehouse, mapVersion]);
 
-  // Opciones de fila (de props, del mapa persistido, de impresoras y del estado actual)
-  const rowOptions = useMemo(() => {
-    const set = new Set(availableRows);
+  // Helper: filas que pertenecen EXCLUSIVAMENTE al almacén indicado (mapa + equipos asignados en ese almacén)
+  const getRowsForWarehouse = (targetWh) => {
+    const targetNorm = String(targetWh || '').trim().toUpperCase();
+    const set = new Set();
     try {
       const mapModel = WarehouseMapController.loadMap();
       (mapModel?.warehouses || []).forEach(w => {
-        (w.rows || []).forEach(r => {
-          if (r.name && r.name.trim()) set.add(r.name.trim());
-        });
+        if (!targetNorm || String(w.name || '').trim().toUpperCase() === targetNorm) {
+          (w.rows || []).forEach(r => {
+            if (r.name && r.name.trim()) set.add(r.name.trim());
+          });
+        }
       });
     } catch (e) {
       // fallback
     }
     allSystemPrinters.forEach(p => {
-      if (p.warehouseRow && p.warehouseRow.trim() && p.warehouseRow !== 'Sin Asignar') {
+      const pWh = String(p.warehouseName || '').trim().toUpperCase();
+      if ((!targetNorm || pWh === targetNorm) && p.warehouseRow && p.warehouseRow.trim() && p.warehouseRow !== 'Sin Asignar') {
         set.add(p.warehouseRow.trim());
       }
     });
-    if (selectedRow && selectedRow.trim()) set.add(selectedRow.trim());
-    if (operatorSequence.row && operatorSequence.row.trim()) set.add(operatorSequence.row.trim());
-    return Array.from(set).filter(Boolean).sort((a, b) => {
-      const numA = parseInt(a.replace(/\D/g, ''), 10) || 0;
-      const numB = parseInt(b.replace(/\D/g, ''), 10) || 0;
-      return numA - numB;
-    });
-  }, [availableRows, allSystemPrinters, selectedRow, operatorSequence.row, mapVersion]);
+    return Array.from(set).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }));
+  };
+
+  // Opciones de fila filtradas estrictamente por el almacén seleccionado
+  const rowOptions = useMemo(() => {
+    const rows = getRowsForWarehouse(selectedWarehouse);
+    if (rows.length === 0 && selectedRow && selectedRow.trim() && selectedRow !== 'Sin Asignar') {
+      rows.push(selectedRow.trim());
+    }
+    return rows;
+  }, [allSystemPrinters, selectedWarehouse, selectedRow, mapVersion]);
 
   // Funciones para agregar nuevos almacenes y filas dinámicamente
   const handleAddNewWarehouse = (customName) => {
@@ -291,7 +298,12 @@ export default function OperatorMobileView({
 
   const handleWarehouseChange = (val) => {
     setSelectedWarehouse(val);
-    setOperatorSequence(prev => ({ ...prev, warehouse: val }));
+    const whRows = getRowsForWarehouse(val);
+    const nextRow = whRows.includes(selectedRow) ? selectedRow : (whRows[0] || '');
+    if (nextRow !== selectedRow) {
+      setSelectedRow(nextRow);
+    }
+    setOperatorSequence(prev => ({ ...prev, warehouse: val, row: nextRow || prev.row }));
   };
 
   const handleRowChange = (val) => {

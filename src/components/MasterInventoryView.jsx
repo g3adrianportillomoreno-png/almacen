@@ -57,29 +57,78 @@ export default function MasterInventoryView({
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 25;
 
-  // Lista única de almacenes encontrados en las impresoras
+  // Lista única de almacenes disponibles (para modal de edición)
   const warehouseList = useMemo(() => {
     const set = new Set(availableWarehouses);
     allPrinters.forEach(p => {
       if (p.warehouseName && p.warehouseName.trim()) set.add(p.warehouseName.trim());
     });
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }));
   }, [availableWarehouses, allPrinters]);
 
-  // Lista única de filas encontradas en las impresoras
-  const rowList = useMemo(() => {
-    const set = new Set(availableRows);
+  // Almacenes que realmente tienen equipos asignados (para el filtro principal, con conteo)
+  const filterWarehouseList = useMemo(() => {
+    const counts = new Map();
     allPrinters.forEach(p => {
-      if (p.warehouseRow && p.warehouseRow.trim() && p.warehouseRow !== 'Sin Asignar') {
-        set.add(p.warehouseRow.trim());
+      const wh = (p.warehouseName || '').trim();
+      if (wh) counts.set(wh, (counts.get(wh) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true, sensitivity: 'base' }));
+  }, [allPrinters]);
+
+  // Filas que realmente tienen equipos asignados en el almacén filtrado (evita filas vacías / adivinar)
+  const filterRowList = useMemo(() => {
+    const counts = new Map();
+    allPrinters.forEach(p => {
+      const wh = (p.warehouseName || '').trim();
+      if (warehouseFilter !== 'ALL' && wh !== warehouseFilter) return;
+      const r = (p.warehouseRow || '').trim();
+      if (r && r !== 'Sin Asignar') {
+        counts.set(r, (counts.get(r) || 0) + 1);
       }
     });
-    return Array.from(set).sort((a, b) => {
-      const numA = parseInt(a.replace(/\D/g, ''), 10) || 0;
-      const numB = parseInt(b.replace(/\D/g, ''), 10) || 0;
-      return numA - numB;
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true, sensitivity: 'base' }));
+  }, [allPrinters, warehouseFilter]);
+
+  // Helper: filas pertenecientes a un almacén específico (para el modal de edición)
+  const getRowsForWarehouse = (targetWh) => {
+    const targetNorm = String(targetWh || '').trim().toUpperCase();
+    const set = new Set();
+    try {
+      const mapModel = WarehouseMapController.loadMap();
+      (mapModel?.warehouses || []).forEach(w => {
+        if (!targetNorm || String(w.name || '').trim().toUpperCase() === targetNorm) {
+          (w.rows || []).forEach(r => {
+            if (r.name && r.name.trim()) set.add(r.name.trim());
+          });
+        }
+      });
+    } catch {
+      // fallback
+    }
+    allPrinters.forEach(p => {
+      const pWh = String(p.warehouseName || '').trim().toUpperCase();
+      const pRow = (p.warehouseRow || '').trim();
+      if ((!targetNorm || pWh === targetNorm) && pRow && pRow !== 'Sin Asignar') {
+        set.add(pRow);
+      }
     });
-  }, [availableRows, allPrinters]);
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }));
+  };
+
+  // Filas filtradas según el almacén elegido en el modal de edición
+  const rowList = useMemo(() => {
+    const rows = getRowsForWarehouse(editWarehouse);
+    if (editRow && editRow.trim() && editRow !== 'Sin Asignar' && !rows.includes(editRow.trim())) {
+      rows.push(editRow.trim());
+      rows.sort((a, b) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }));
+    }
+    return rows;
+  }, [allPrinters, editWarehouse, editRow]);
 
   // Métricas
   const stats = useMemo(() => {
@@ -877,24 +926,32 @@ export default function MasterInventoryView({
         </div>
 
         {/* Filtro por Almacén */}
-        <div className="w-full md:w-36">
+        <div className="w-full md:w-44">
           <select
             value={warehouseFilter}
             onChange={(e) => {
-              setWarehouseFilter(e.target.value);
+              const nextWh = e.target.value;
+              setWarehouseFilter(nextWh);
+              // Si la fila actual no tiene equipos en el almacén elegido, reiniciar filtro de fila
+              if (rowFilter !== 'ALL') {
+                const existsInNewWh = allPrinters.some(
+                  p => (nextWh === 'ALL' || (p.warehouseName || '').trim() === nextWh) && (p.warehouseRow || '').trim() === rowFilter
+                );
+                if (!existsInNewWh) setRowFilter('ALL');
+              }
               setCurrentPage(1);
             }}
             className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-700 focus:border-red-500 outline-none"
           >
-            <option value="ALL">Almacenes</option>
-            {warehouseList.map((w, idx) => (
-              <option key={idx} value={w}>{w}</option>
+            <option value="ALL">Almacenes ({filterWarehouseList.length})</option>
+            {filterWarehouseList.map((w, idx) => (
+              <option key={idx} value={w.name}>{w.name} ({w.count})</option>
             ))}
           </select>
         </div>
 
-        {/* Filtro por Fila */}
-        <div className="w-full md:w-32">
+        {/* Filtro por Fila (solo filas asignadas en el almacén seleccionado) */}
+        <div className="w-full md:w-44">
           <select
             value={rowFilter}
             onChange={(e) => {
@@ -903,9 +960,13 @@ export default function MasterInventoryView({
             }}
             className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-700 focus:border-red-500 outline-none"
           >
-            <option value="ALL">Filas</option>
-            {rowList.map((r, idx) => (
-              <option key={idx} value={r}>{r}</option>
+            <option value="ALL">
+              {warehouseFilter === 'ALL'
+                ? `Filas con equipos (${filterRowList.length})`
+                : `Filas de ${warehouseFilter} (${filterRowList.length})`}
+            </option>
+            {filterRowList.map((r, idx) => (
+              <option key={idx} value={r.name}>{r.name} ({r.count})</option>
             ))}
           </select>
         </div>
@@ -1303,7 +1364,14 @@ export default function MasterInventoryView({
                 {!showCustomWarehouse ? (
                   <select
                     value={editWarehouse}
-                    onChange={(e) => setEditWarehouse(e.target.value)}
+                    onChange={(e) => {
+                      const nextWh = e.target.value;
+                      setEditWarehouse(nextWh);
+                      const whRows = getRowsForWarehouse(nextWh);
+                      if (whRows.length > 0 && !whRows.includes(editRow)) {
+                        setEditRow(whRows[0]);
+                      }
+                    }}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:border-red-500 outline-none"
                   >
                     {warehouseList.map((w, idx) => (
