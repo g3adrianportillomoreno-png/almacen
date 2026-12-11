@@ -53,6 +53,11 @@ export default function MasterInventoryView({
   // Modal de Checkpoints / Puntos de Restauración
   const [showCheckpointsModal, setShowCheckpointsModal] = useState(false);
 
+  // Modal de seguridad para eliminar impresoras sin Número de Equipo (QWERTY)
+  const [showDeleteNoNumModal, setShowDeleteNoNumModal] = useState(false);
+  const [deleteNoNumPassword, setDeleteNoNumPassword] = useState('');
+  const [isDeletingNoNum, setIsDeletingNoNum] = useState(false);
+
   // Paginación
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 25;
@@ -684,6 +689,20 @@ export default function MasterInventoryView({
             >
               <span className="text-sm">💾</span>
               <span>Checkpoints Maestro (5 Espacios)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={stats.sinNumeroEquipo === 0}
+              onClick={() => {
+                setDeleteNoNumPassword('');
+                setShowDeleteNoNumModal(true);
+              }}
+              className="bg-rose-700 hover:bg-rose-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+              title="Eliminar permanentemente las impresoras del Inventario Maestro que no tienen Número de Equipo (requiere contraseña QWERTY)"
+            >
+              <span className="text-sm">🗑️</span>
+              <span>Eliminar sin # Equipo ({stats.sinNumeroEquipo})</span>
             </button>
 
             <div className="flex gap-2">
@@ -1841,6 +1860,81 @@ export default function MasterInventoryView({
           if (onInventoryChange) onInventoryChange();
         }}
       />
+
+      {/* Modal de seguridad (QWERTY) para eliminar impresoras sin Número de Equipo */}
+      {showDeleteNoNumModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (deleteNoNumPassword.trim().toUpperCase() !== 'QWERTY') {
+                alert('Contraseña incorrecta. Ingresa QWERTY para autorizar la eliminación.');
+                return;
+              }
+              setIsDeletingNoNum(true);
+              try {
+                const res = await InventoryController.deletePrintersWithoutInternalNumber();
+                setShowDeleteNoNumModal(false);
+                setDeleteNoNumPassword('');
+                if (onInventoryChange) await onInventoryChange();
+                alert(`✓ Se eliminaron ${res.deletedCount} impresora(s) sin Número de Equipo del Inventario Maestro.`);
+              } catch (err) {
+                alert('Error al eliminar impresoras sin número de equipo: ' + (err.message || err));
+              } finally {
+                setIsDeletingNoNum(false);
+              }
+            }}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-rose-200 flex flex-col gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center text-2xl shrink-0">
+                🗑️
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">
+                  Eliminar Impresoras sin # de Equipo
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Se eliminarán permanentemente <strong className="text-rose-700">{stats.sinNumeroEquipo} impresora(s)</strong> del Inventario Maestro que no tienen Número de Equipo (SANTI) asignado. Esta acción no se puede deshacer.
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Contraseña de Autorización (QWERTY):
+              </label>
+              <input
+                type="password"
+                autoFocus
+                required
+                value={deleteNoNumPassword}
+                onChange={(e) => setDeleteNoNumPassword(e.target.value)}
+                placeholder="Ingresa QWERTY..."
+                className="w-full border-2 border-slate-300 focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold outline-none"
+              />
+            </div>
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingNoNum}
+                onClick={() => setShowDeleteNoNumModal(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isDeletingNoNum}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingNoNum ? 'Eliminando...' : `Eliminar ${stats.sinNumeroEquipo} Equipos`}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

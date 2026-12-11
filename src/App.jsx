@@ -420,6 +420,73 @@ function App() {
     }
   };
 
+  // Corregir manualmente un número de serie mal capturado en un checklist (con bandera de corregida)
+  const handleCorrectChecklistSerial = async (oldSerialRaw, newSerialRaw, markAsScanned = true, specificBatchId = null) => {
+    const targetBatchId = specificBatchId || activeBatch?.id || activeBatchId;
+    const targetBatch = batches.find(b => String(b.id) === String(targetBatchId)) || activeBatch;
+    if (!targetBatchId || !targetBatch) return;
+
+    const oldSerial = String(oldSerialRaw || '').trim().toUpperCase();
+    const newSerial = String(newSerialRaw || '').trim().toUpperCase();
+    if (!oldSerial || !newSerial) return;
+    const nowIso = new Date().toISOString();
+
+    // Actualización optimista inmediata en pantalla con bandera isCorrected
+    setBatches(prevBatches =>
+      prevBatches.map(batch => {
+        if (String(batch.id) !== String(targetBatchId)) return batch;
+
+        const updatedExpected = (batch.expectedSeries || []).map(item => {
+          if (item.serial === oldSerial) {
+            return {
+              ...item,
+              serial: newSerial,
+              isScanned: markAsScanned ? true : item.isScanned,
+              isCorrected: true,
+              correctedFrom: oldSerial,
+              correctedAt: nowIso
+            };
+          }
+          return item;
+        });
+
+        const baseCompleted = (batch.completed || []).map(s => (s === oldSerial ? newSerial : s));
+        const newCompleted = markAsScanned && !baseCompleted.includes(newSerial)
+          ? [...baseCompleted, newSerial]
+          : baseCompleted;
+
+        const newUnexpected = (batch.unexpectedLogs || []).filter(u => {
+          const val = typeof u === 'string' ? u.trim().toUpperCase() : String(u?.scannedValue || u?.scanned_value || '').trim().toUpperCase();
+          return val !== newSerial;
+        });
+
+        const isDone = newCompleted.length >= updatedExpected.length;
+
+        return {
+          ...batch,
+          expectedSeries: updatedExpected,
+          completed: newCompleted,
+          unexpectedLogs: newUnexpected,
+          status: isDone ? 'completed' : batch.status
+        };
+      })
+    );
+
+    try {
+      await ChecklistController.correctChecklistSerial(
+        targetBatchId,
+        oldSerial,
+        newSerial,
+        markAsScanned,
+        targetBatch
+      );
+    } catch (err) {
+      console.error('Error al corregir serie en checklist:', err);
+      alert('Error al guardar la corrección en la base de datos: ' + (err.message || err));
+      fetchBatches();
+    }
+  };
+
   // Eliminar checklist
   const handleDeleteBatch = async (batchId) => {
     const confirmDelete = window.confirm("¿Estás seguro de que deseas eliminar este checklist? Esta acción no se puede deshacer.");
@@ -751,6 +818,7 @@ function App() {
                     onCompleteTrailer={handleCompleteTrailer}
                     onLogUnexpected={handleLogUnexpected}
                     onReconcileSimilar={handleReconcileSimilar}
+                    onCorrectSerial={handleCorrectChecklistSerial}
                     onFinishSession={handleFinishSession}
                     onForceFinish={handleForceFinishBatch}
                     onMarkBaja={handleMarkChecklistBaja}

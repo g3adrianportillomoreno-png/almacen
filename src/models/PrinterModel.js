@@ -52,7 +52,10 @@ export class PrinterModel {
     bajaAt = null,
     bajaReason = '',
     requestedBy = null,
-    dispatchedBy = null
+    dispatchedBy = null,
+    isCorrected = false,
+    correctedFrom = '',
+    correctedAt = null
   }) {
     this.id = id;
     this.serial = (serial || '').trim().toUpperCase();
@@ -78,6 +81,9 @@ export class PrinterModel {
     this.bajaReason = (bajaReason || '').trim();
     this.requestedBy = (requestedBy && String(requestedBy).trim()) ? String(requestedBy).trim() : null;
     this.dispatchedBy = (dispatchedBy && String(dispatchedBy).trim()) ? String(dispatchedBy).trim() : null;
+    this.isCorrected = Boolean(isCorrected);
+    this.correctedFrom = (correctedFrom || '').trim();
+    this.correctedAt = correctedAt || null;
   }
 
   get isAssigned() {
@@ -246,7 +252,10 @@ export class PrinterModel {
       bajaAt: bajaAt,
       bajaReason: bajaReason,
       requestedBy: requestedBy,
-      dispatchedBy: dispatchedBy
+      dispatchedBy: dispatchedBy,
+      isCorrected: Boolean(dbItem.isCorrected || meta.isCorrected),
+      correctedFrom: dbItem.correctedFrom || meta.correctedFrom || '',
+      correctedAt: dbItem.correctedAt || meta.correctedAt || null
     });
   }
 }

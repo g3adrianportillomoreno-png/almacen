@@ -570,13 +570,13 @@ export default function HomeView({
     e.preventDefault();
     if (!deleteModalBatch) return;
 
-    if (deletePasswordInput.trim() !== 'QWERTY') {
+    if (deletePasswordInput.trim().toUpperCase() !== 'QWERTY') {
       alert("Contraseña incorrecta. No se puede eliminar el documento.");
       return;
     }
 
     if (deleteModalBatch.isConsumables || deleteModalBatch.batchType === 'CONSUMIBLES') {
-      await ConsumiblesChecklistRepository.deleteConsumablesChecklist(deleteModalBatch.id);
+      await ConsumiblesChecklistRepository.deleteConsumiblesChecklist(deleteModalBatch.id);
       await loadConsumiblesBatches();
       setDeleteModalBatch(null);
       setDeletePasswordInput('');

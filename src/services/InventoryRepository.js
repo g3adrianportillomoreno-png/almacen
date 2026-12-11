@@ -135,6 +135,28 @@ export class InventoryRepository {
         }
       } catch {}
 
+      // 3a-bis. Cargar banderas de series corregidas manualmente (corrected_serials_v1) para reflejarlas en todos los dispositivos
+      try {
+        const { data: corrData } = await supabase
+          .from('warehouse_map_config')
+          .select('layout')
+          .eq('id', 'corrected_serials_v1')
+          .maybeSingle();
+        if (corrData?.layout && typeof corrData.layout === 'object') {
+          metadataCache.serials = metadataCache.serials || {};
+          Object.entries(corrData.layout).forEach(([sKey, info]) => {
+            const sUp = String(sKey || '').trim().toUpperCase();
+            if (!sUp) return;
+            metadataCache.serials[sUp] = {
+              ...(metadataCache.serials[sUp] || {}),
+              isCorrected: true,
+              correctedFrom: info?.from || metadataCache.serials[sUp]?.correctedFrom || '',
+              correctedAt: info?.correctedAt || metadataCache.serials[sUp]?.correctedAt || null
+            };
+          });
+        }
+      } catch {}
+
       const bajasLookup = {};
       bajasSessions.forEach(sess => {
         (sess.items || []).forEach(it => {
@@ -1417,6 +1439,166 @@ export class InventoryRepository {
     } catch (e) {
       OfflineSyncService.addToQueue('MARK_CHECKLIST_COMPLETED', { checklistId });
     }
+  }
+
+  /**
+   * Elimina del Inventario Maestro todas las impresoras que NO tienen número de equipo (internal_number vacío o null)
+   */
+  static async deleteMasterPrintersWithoutInternalNumber() {
+    const { data: checklistsData, error: clErr } = await supabase
+      .from('checklists')
+      .select('id, name');
+    if (clErr) throw clErr;
+
+    const masterIds = (checklistsData || [])
+      .filter(c => (c.name || '').toLowerCase().includes('inventario maestro'))
+      .map(c => c.id);
+
+    if (masterIds.length === 0) {
+      return { deletedCount: 0 };
+    }
+
+    // Obtener todas las filas sin internal_number dentro del Inventario Maestro
+    const toDeleteIds = [];
+    const toDeleteSerials = [];
+    const PAGE_SIZE = 1000;
+    let page = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('expected_series')
+        .select('id, serial_number, internal_number')
+        .in('checklist_id', masterIds)
+        .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
+
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+
+      for (const row of data) {
+        const hasNum = row.internal_number !== null && row.internal_number !== undefined && String(row.internal_number).trim() !== '';
+        if (!hasNum) {
+          toDeleteIds.push(row.id);
+          if (row.serial_number) toDeleteSerials.push(String(row.serial_number).trim().toUpperCase());
+        }
+      }
+
+      if (data.length < PAGE_SIZE) break;
+      page++;
+    }
+
+    if (toDeleteIds.length === 0) {
+      return { deletedCount: 0 };
+    }
+
+    // Borrar en bloques de 200 para evitar límites de URL/PostgREST
+    const CHUNK = 200;
+    for (let i = 0; i < toDeleteIds.length; i += CHUNK) {
+      const slice = toDeleteIds.slice(i, i + CHUNK);
+      const { error: delErr } = await supabase
+        .from('expected_series')
+        .delete()
+        .in('id', slice);
+      if (delErr) throw delErr;
+    }
+
+    // Limpiar también de caché local de metadatos
+    const cache = this.getMetadataCache();
+    if (cache.serials) {
+      toDeleteSerials.forEach(s => {
+        delete cache.serials[s];
+      });
+      this.saveMetadataCache(cache);
+    }
+
+    RealtimeSyncService.broadcastMutation('MASTER_UPLOAD', {
+      action: 'DELETE_WITHOUT_INTERNAL_NUMBER',
+      deletedCount: toDeleteIds.length
+    });
+
+    return { deletedCount: toDeleteIds.length };
+  }
+
+  /**
+   * Corrige manualmente un número de serie mal capturado en un checklist (con bandera de corregida)
+   */
+  static async correctChecklistSerial(checklistId, expectedSerial, correctedSerial, markAsScanned = true) {
+    const oldSerial = String(expectedSerial || '').trim().toUpperCase();
+    const newSerial = String(correctedSerial || '').trim().toUpperCase();
+    if (!checklistId || !oldSerial || !newSerial) {
+      throw new Error('Datos incompletos para corregir el número de serie.');
+    }
+    const nowIso = new Date().toISOString();
+
+    // 1. Actualizar en Supabase expected_series
+    const updatePayload = { serial_number: newSerial };
+    if (markAsScanned) {
+      updatePayload.is_scanned = true;
+      updatePayload.scanned_at = nowIso;
+    }
+
+    const { error: updErr } = await supabase
+      .from('expected_series')
+      .update(updatePayload)
+      .eq('checklist_id', checklistId)
+      .eq('serial_number', oldSerial);
+    if (updErr) throw updErr;
+
+    // Limpiar unexpected_logs si la serie corregida estaba registrada como error
+    try {
+      await supabase
+        .from('unexpected_logs')
+        .delete()
+        .eq('checklist_id', checklistId)
+        .eq('scanned_value', newSerial);
+    } catch {}
+
+    // 2. Guardar bandera de corrección en caché local y en Supabase (warehouse_map_config)
+    const cache = this.getMetadataCache();
+    cache.serials = cache.serials || {};
+    const existing = cache.serials[oldSerial] || cache.serials[newSerial] || {};
+    cache.serials[newSerial] = {
+      ...existing,
+      isScanned: markAsScanned ? true : existing.isScanned,
+      isCorrected: true,
+      correctedFrom: oldSerial,
+      correctedAt: nowIso
+    };
+    if (oldSerial !== newSerial) {
+      delete cache.serials[oldSerial];
+    }
+    this.saveMetadataCache(cache);
+
+    try {
+      const { data: corrRow } = await supabase
+        .from('warehouse_map_config')
+        .select('layout')
+        .eq('id', 'corrected_serials_v1')
+        .maybeSingle();
+      const mapObj = (corrRow?.layout && typeof corrRow.layout === 'object') ? { ...corrRow.layout } : {};
+      mapObj[newSerial] = {
+        from: oldSerial,
+        checklistId,
+        correctedAt: nowIso
+      };
+      await supabase
+        .from('warehouse_map_config')
+        .upsert({
+          id: 'corrected_serials_v1',
+          layout: mapObj,
+          updated_at: nowIso
+        });
+    } catch (e) {
+      console.warn('Nota guardando bandera de serie corregida en Supabase:', e);
+    }
+
+    RealtimeSyncService.broadcastMutation('SCAN', {
+      checklistId,
+      oldSerial,
+      newSerial,
+      isCorrected: true
+    });
+
+    return { oldSerial, newSerial, correctedAt: nowIso };
   }
 
   /**

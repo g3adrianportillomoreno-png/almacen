@@ -114,6 +114,21 @@ export class ChecklistController {
   }
 
   /**
+   * Corrige manualmente un número de serie mal capturado en un checklist y lo marca con bandera de corregida
+   */
+  static async correctChecklistSerial(checklistId, oldSerial, newSerial, markAsScanned = true, currentBatch = null) {
+    const res = await InventoryRepository.correctChecklistSerial(checklistId, oldSerial, newSerial, markAsScanned);
+    if (markAsScanned && currentBatch) {
+      const alreadyCounted = (currentBatch.completed || []).includes(String(oldSerial).trim().toUpperCase());
+      const newCompletedCount = (currentBatch.completed?.length || 0) + (alreadyCounted ? 0 : 1);
+      if (newCompletedCount >= (currentBatch.expectedSeries?.length || 0)) {
+        await InventoryRepository.markChecklistCompleted(checklistId);
+      }
+    }
+    return res;
+  }
+
+  /**
    * Elimina un checklist completo
    */
   static async removeChecklist(checklistId) {

@@ -95,12 +95,13 @@ export class ConsumiblesChecklistRepository {
   }
 
   /**
-   * Elimina un checklist de consumibles
+   * Elimina un checklist de consumibles (localStorage + Supabase)
    */
   static async deleteConsumiblesChecklist(batchId) {
     const list = this.getLocalBatches();
     const updated = list.filter(b => String(b.id) !== String(batchId));
     this.saveLocalBatches(updated);
+    await this.syncToSupabase(updated);
 
     // Intentar también eliminar de la tabla checklists de Supabase si se registró allí
     try {
@@ -108,6 +109,11 @@ export class ConsumiblesChecklistRepository {
     } catch {}
 
     return updated;
+  }
+
+  // Alias de compatibilidad (Consumables / Consumibles)
+  static async deleteConsumablesChecklist(batchId) {
+    return this.deleteConsumiblesChecklist(batchId);
   }
 
   /**
