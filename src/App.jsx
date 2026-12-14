@@ -25,6 +25,11 @@ import MercadoLibreScanView from './components/MercadoLibreScanView';
 import BajasSessionView from './components/BajasSessionView';
 import ConsumiblesView from './components/ConsumiblesView';
 import ConsumiblesChecklistScanView from './components/ConsumiblesChecklistScanView.jsx';
+import LoginView from './components/LoginView.jsx';
+import AdminPanelView from './components/AdminPanelView.jsx';
+import { AuthService } from './services/AuthService.js';
+import { AuditLogService } from './services/AuditLogService.js';
+import { BackupService } from './services/BackupService.js';
 import { RealtimeSyncService } from './services/RealtimeSyncService';
 import { supabase } from './utils/supabaseClient';
 
@@ -39,9 +44,11 @@ const VIEW_TO_PATH = {
   equipmentReading: '/acomodo',
   assignment: '/acomodo',
   operator: '/operador',
+  admin: '/admin',
 };
 
 const getViewFromPathname = (pathname) => {
+  if (pathname.startsWith('/admin')) return 'admin';
   if (pathname.startsWith('/operador')) return 'operator';
   if (pathname.startsWith('/recepciones/escaneo/')) return 'scan';
   if (pathname.startsWith('/recepciones')) return 'home';
@@ -76,6 +83,34 @@ const getDefaultRoutePath = () => {
 function App() {
   const location = useLocation();
   const navigate = useNavigate();
+
+  // Sesión de usuario autenticado (Login sencillo + permisos granulares)
+  const [currentUser, setCurrentUser] = useState(() => AuthService.getCurrentUser());
+
+  // Refrescar permisos del usuario conectado contra Supabase al abrir la app
+  useEffect(() => {
+    if (!currentUser) return;
+    AuthService.refreshCurrentSession().then((fresh) => {
+      if (fresh) setCurrentUser(fresh);
+      else setCurrentUser(null);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    const u = AuthService.getCurrentUser();
+    if (u) {
+      await AuditLogService.log({
+        action: 'LOGOUT',
+        entityType: 'SESSION',
+        entityId: u.username,
+        details: 'Cierre de sesión manual.',
+        user: u
+      });
+    }
+    AuthService.logout();
+    setCurrentUser(null);
+  }, []);
 
   // Vista actual derivada directamente de la URL del navegador
   const view = useMemo(() => getViewFromPathname(location.pathname), [location.pathname]);
@@ -480,6 +515,14 @@ function App() {
         markAsScanned,
         targetBatch
       );
+      await AuditLogService.log({
+        action: 'CORRECT_SERIAL',
+        entityType: 'CHECKLIST_SERIAL',
+        entityId: newSerial,
+        oldValue: { serial: oldSerial },
+        newValue: { serial: newSerial, isCorrected: true },
+        details: `Serie corregida manualmente en checklist ${targetBatch.folio || targetBatchId} (${oldSerial} → ${newSerial}).`
+      });
     } catch (err) {
       console.error('Error al corregir serie en checklist:', err);
       alert('Error al guardar la corrección en la base de datos: ' + (err.message || err));
@@ -497,6 +540,12 @@ function App() {
 
     try {
       await ChecklistController.removeChecklist(batchId);
+      await AuditLogService.log({
+        action: 'DELETE_BATCH',
+        entityType: 'CHECKLIST',
+        entityId: String(batchId),
+        details: `Checklist eliminado por el usuario.`
+      });
     } catch (err) {
       alert("Error al eliminar en la BD: " + err.message);
       fetchBatches();
@@ -667,18 +716,70 @@ function App() {
   };
 
   const handleRequestAdminView = () => {
-    const password = window.prompt("Introduce la contraseña de acceso a Oficina:");
-    if (password === 'QWERTY' || password === 'qwerty') {
+    if (AuthService.hasPermission(currentUser, 'canUseOfficeMode')) {
       localStorage.setItem('preferred_view', 'masterInventory');
       setView('masterInventory');
-    } else if (password !== null) {
-      alert("Contraseña incorrecta. Acceso restringido al Modo Operador.");
+    } else {
+      alert('Acceso restringido: Tu usuario solo tiene permiso para Modo Celular / Operador. Solicita acceso al Gerente.');
     }
   };
 
-  // Redirección inmediata desde la raíz '/' según preferencia / móvil / modo operador
+  // Respaldo automático en la nube cada 24h cuando entra un Gerente/Administrador
+  const autoBackupTriggeredRef = useRef(false);
+  useEffect(() => {
+    if (
+      currentUser &&
+      AuthService.hasPermission(currentUser, 'canManageUsers') &&
+      batches.length > 0 &&
+      !autoBackupTriggeredRef.current
+    ) {
+      autoBackupTriggeredRef.current = true;
+      BackupService.runAutoBackupIfDue(batches).catch(() => {});
+    }
+  }, [currentUser, batches]);
+
+  // Si no hay usuario autenticado, mostrar pantalla de Login
+  if (!currentUser) {
+    return (
+      <LoginView
+        onLoginSuccess={(loggedUser) => {
+          setCurrentUser(loggedUser);
+          const canOffice = AuthService.hasPermission(loggedUser, 'canUseOfficeMode');
+          const canMobile = AuthService.hasPermission(loggedUser, 'canUseMobileMode');
+          if (!canOffice && canMobile) {
+            navigate('/operador', { replace: true });
+          } else if (canOffice && typeof window !== 'undefined' && window.innerWidth >= 768) {
+            navigate('/inventario', { replace: true });
+          } else if (canMobile) {
+            navigate('/operador', { replace: true });
+          } else {
+            navigate('/inventario', { replace: true });
+          }
+        }}
+      />
+    );
+  }
+
+  // Control de acceso por modo (Celular vs Oficina)
+  const canUseOffice = AuthService.hasPermission(currentUser, 'canUseOfficeMode');
+  const canUseMobile = AuthService.hasPermission(currentUser, 'canUseMobileMode');
+  const canManageUsers = AuthService.hasPermission(currentUser, 'canManageUsers');
+
+  // Redirección inmediata desde la raíz '/' según permisos / móvil / preferencia
   if (location.pathname === '/') {
+    if (!canUseOffice && canUseMobile) return <Navigate to="/operador" replace />;
+    if (canUseOffice && !canUseMobile) return <Navigate to="/inventario" replace />;
     return <Navigate to={getDefaultRoutePath()} replace />;
+  }
+
+  // Si un usuario sin permiso de Oficina intenta entrar a rutas de Oficina, redirigir a /operador
+  if (!canUseOffice && view !== 'operator' && canUseMobile) {
+    return <Navigate to="/operador" replace />;
+  }
+
+  // Si un usuario sin permiso de Celular intenta entrar a /operador, redirigir a /inventario
+  if (!canUseMobile && view === 'operator' && canUseOffice) {
+    return <Navigate to="/inventario" replace />;
   }
 
   // Si la vista es Modo Operador Móvil, renderizamos su pantalla táctil dedicada inmediatamente sin bloqueo
@@ -695,6 +796,8 @@ function App() {
         <OperatorMobileView 
           batches={batches}
           isLoading={loading}
+          currentUser={currentUser}
+          onLogout={handleLogout}
           onRefreshData={() => {
             fetchBatches();
             fetchMlBatches();
@@ -741,6 +844,8 @@ function App() {
         printers={allSystemPrinters}
         onLocateEquipment={handleLocateEquipment}
         onUnlocatedSelected={handleUnlocatedSelected}
+        currentUser={currentUser}
+        onLogout={handleLogout}
       />
 
       {/* Contenido Principal a Pantalla Completa */}
@@ -781,6 +886,7 @@ function App() {
                   availableWarehouses={mapModel.warehouses.map(w => w.name)}
                   availableRows={availableRows}
                   onNavigateToChecklists={() => setView('home')}
+                  currentUser={currentUser}
                 />
               }
             />
@@ -804,6 +910,7 @@ function App() {
                   }}
                   onStatusChange={fetchBatches}
                   onLayoutChange={handleLayoutChange}
+                  currentUser={currentUser}
                 />
               }
             />
@@ -973,6 +1080,22 @@ function App() {
                   }}
                   onBatchUpdated={fetchBatches}
                 />
+              }
+            />
+
+            {/* Vista 12: Panel de Administración (Solo Gerente con permiso canManageUsers) */}
+            <Route
+              path="/admin"
+              element={
+                canManageUsers ? (
+                  <AdminPanelView
+                    currentUser={currentUser}
+                    batches={batches}
+                    onUserUpdated={setCurrentUser}
+                  />
+                ) : (
+                  <Navigate to="/inventario" replace />
+                )
               }
             />
 

@@ -6,14 +6,19 @@ import { CheckpointService } from '../services/CheckpointService.js';
 import SpaceCollisionModal from './SpaceCollisionModal.jsx';
 import CheckpointModal from './CheckpointModal.jsx';
 import CompatibleConsumablesPanel from './CompatibleConsumablesPanel.jsx';
+import { AuthService } from '../services/AuthService.js';
+import { AuditLogService } from '../services/AuditLogService.js';
 
 export default function MasterInventoryView({
   allPrinters = [],
   onInventoryChange,
   availableWarehouses = ['Almacén 1', 'Almacén 2'],
   availableRows = ['Fila 1', 'Fila 2', 'Fila 3', 'Fila 4'],
-  onNavigateToChecklists
+  onNavigateToChecklists,
+  currentUser = null
 }) {
+  const canUploadMaster = AuthService.hasPermission(currentUser, 'canUploadMaster');
+  const canDeleteRecords = AuthService.hasPermission(currentUser, 'canDeleteRecords');
   const [searchQuery, setSearchQuery] = useState('');
   const [warehouseFilter, setWarehouseFilter] = useState('ALL');
   const [rowFilter, setRowFilter] = useState('ALL');
@@ -645,65 +650,75 @@ export default function MasterInventoryView({
           </div>
 
           <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 w-full lg:w-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
-              className={`bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2 ${
-                isUploading ? 'opacity-60 cursor-not-allowed' : ''
-              }`}
-              title="Sube un archivo para actualizar números de SANTI, Estado o agregar equipos nuevos sin eliminar bajas"
-            >
-              {isUploading ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                  <span>Procesando archivo...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4 text-blue-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            {canUploadMaster ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isUploading}
+                  className={`bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2 ${
+                    isUploading ? 'opacity-60 cursor-not-allowed' : ''
+                  }`}
+                  title="Sube un archivo para actualizar números de SANTI, Estado o agregar equipos nuevos sin eliminar bajas"
+                >
+                  {isUploading ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      <span>Procesando archivo...</span>
+                    </>
+                  ) : (
+                    <>
+                      <svg className="w-4 h-4 text-blue-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                      </svg>
+                      <span>Actualizar / Cargar Datos (Excel / SANTI)</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => updateFileInputRef.current?.click()}
+                  className="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2"
+                  title="Reconcilia contra un nuevo Excel y borra las impresoras ausentes (registrando bajas)"
+                >
+                  <svg className="w-4 h-4 text-amber-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                   </svg>
-                  <span>Actualizar / Cargar Datos (Excel / SANTI)</span>
-                </>
-              )}
-            </button>
+                  <span>Actualizar con Bajas por Diferencia</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => updateFileInputRef.current?.click()}
-              className="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2"
-              title="Reconcilia contra un nuevo Excel y borra las impresoras ausentes (registrando bajas)"
-            >
-              <svg className="w-4 h-4 text-amber-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-              <span>Actualizar con Bajas por Diferencia</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCheckpointsModal(true)}
+                  className="bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2"
+                  title="Gestionar los 5 espacios de checkpoints / puntos de restauración manuales del Inventario Maestro"
+                >
+                  <span className="text-sm">💾</span>
+                  <span>Checkpoints Maestro (5 Espacios)</span>
+                </button>
+              </>
+            ) : (
+              <div className="bg-slate-800/80 border border-slate-700 text-slate-300 text-xs font-bold py-2.5 px-4 rounded-xl text-center">
+                🔒 Solo Gerencia puede subir archivos al Maestro
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setShowCheckpointsModal(true)}
-              className="bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2"
-              title="Gestionar los 5 espacios de checkpoints / puntos de restauración manuales del Inventario Maestro"
-            >
-              <span className="text-sm">💾</span>
-              <span>Checkpoints Maestro (5 Espacios)</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={stats.sinNumeroEquipo === 0}
-              onClick={() => {
-                setDeleteNoNumPassword('');
-                setShowDeleteNoNumModal(true);
-              }}
-              className="bg-rose-700 hover:bg-rose-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-              title="Eliminar permanentemente las impresoras del Inventario Maestro que no tienen Número de Equipo (requiere contraseña QWERTY)"
-            >
-              <span className="text-sm">🗑️</span>
-              <span>Eliminar sin # Equipo ({stats.sinNumeroEquipo})</span>
-            </button>
+            {canDeleteRecords && (
+              <button
+                type="button"
+                disabled={stats.sinNumeroEquipo === 0}
+                onClick={() => {
+                  setDeleteNoNumPassword('');
+                  setShowDeleteNoNumModal(true);
+                }}
+                className="bg-rose-700 hover:bg-rose-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                title="Eliminar permanentemente las impresoras del Inventario Maestro que no tienen Número de Equipo (requiere contraseña QWERTY)"
+              >
+                <span className="text-sm">🗑️</span>
+                <span>Eliminar sin # Equipo ({stats.sinNumeroEquipo})</span>
+              </button>
+            )}
 
             <div className="flex gap-2">
               <button
@@ -1874,6 +1889,12 @@ export default function MasterInventoryView({
               setIsDeletingNoNum(true);
               try {
                 const res = await InventoryController.deletePrintersWithoutInternalNumber();
+                await AuditLogService.log({
+                  action: 'DELETE_NO_INTERNAL_NUM',
+                  entityType: 'MASTER_INVENTORY',
+                  newValue: { deletedCount: res.deletedCount },
+                  details: `Eliminadas ${res.deletedCount} impresoras sin Número de Equipo del Archivo Maestro.`
+                });
                 setShowDeleteNoNumModal(false);
                 setDeleteNoNumPassword('');
                 if (onInventoryChange) await onInventoryChange();

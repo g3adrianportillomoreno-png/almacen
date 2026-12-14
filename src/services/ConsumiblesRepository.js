@@ -1,5 +1,5 @@
 // src/services/ConsumiblesRepository.js
-import defaultConsumibles from '../utils/consumiblesDefaultData.json';
+import defaultConsumibles from '../utils/consumiblesDefaultData.json' with { type: 'json' };
 import { supabase } from '../utils/supabaseClient.js';
 import * as XLSX from 'xlsx';
 
@@ -107,18 +107,116 @@ export class ConsumiblesRepository {
   }
 
   /**
-   * Sincronización en segundo plano desde Supabase si existe una versión más reciente
+   * Convierte un objeto consumible al esquema de la tabla real `consumibles` en Supabase
+   */
+  static toRealTableRow(it) {
+    return {
+      clave: String(it.clave || '').trim().toUpperCase(),
+      nombre: it.nombre || it.descripcion || '',
+      categoria: it.categoria || '',
+      existencias: Number(it.existencias) || 0,
+      zona: it.zona || '',
+      seccion: it.seccion || '',
+      anaquel: it.anaquel || '',
+      espacio: it.espacio || '',
+      almacen: it.almacen || 'Principal',
+      stock_min: Number(it.stock_min) || 0,
+      stock_max: Number(it.stock_max) || 0,
+      barcodes: Array.isArray(it.barcodes) ? it.barcodes : [],
+      location_status: it.locationStatus || it.location_status || 'UNCHECKED',
+      previous_location: it.previousLocation || it.previous_location || null,
+      last_verified_at: it.lastVerifiedAt || it.last_verified_at || null,
+      verified_by: it.verifiedBy || it.verified_by || null,
+      updated_at: new Date().toISOString()
+    };
+  }
+
+  /**
+   * Lee todos los consumibles desde la tabla real `consumibles` en Supabase (con paginación >1000)
+   */
+  static async fetchFromRealConsumiblesTable() {
+    const PAGE_SIZE = 1000;
+    const all = [];
+    let page = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from('consumibles')
+        .select('*')
+        .order('id', { ascending: true })
+        .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
+      if (error) return null;
+      if (!data || data.length === 0) break;
+      all.push(
+        ...data.map((row) => ({
+          id: row.id,
+          clave: row.clave,
+          nombre: row.nombre,
+          categoria: row.categoria,
+          existencias: row.existencias,
+          zona: row.zona,
+          seccion: row.seccion,
+          anaquel: row.anaquel,
+          espacio: row.espacio,
+          almacen: row.almacen,
+          stock_min: row.stock_min,
+          stock_max: row.stock_max,
+          barcodes: Array.isArray(row.barcodes) ? row.barcodes : [],
+          locationStatus: row.location_status || 'UNCHECKED',
+          previousLocation: row.previous_location || null,
+          lastVerifiedAt: row.last_verified_at || null,
+          verifiedBy: row.verified_by || null,
+          updatedAt: row.updated_at
+        }))
+      );
+      if (data.length < PAGE_SIZE) break;
+      page++;
+    }
+    return all;
+  }
+
+  /**
+   * Migra el catálogo actual de consumibles a la tabla real `consumibles` (1 fila por producto)
+   */
+  static async migrateCatalogToRealTable() {
+    const items = await this.getAllConsumibles();
+    if (!Array.isArray(items) || items.length === 0) return { migratedCount: 0 };
+
+    const seen = new Set();
+    const rows = [];
+    for (const it of items) {
+      const clave = String(it.clave || '').trim().toUpperCase();
+      if (!clave || seen.has(clave)) continue;
+      seen.add(clave);
+      rows.push(this.toRealTableRow(it));
+    }
+
+    const CHUNK = 200;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const slice = rows.slice(i, i + CHUNK);
+      const { error } = await supabase.from('consumibles').upsert(slice, { onConflict: 'clave' });
+      if (error) throw error;
+    }
+    return { migratedCount: rows.length };
+  }
+
+  /**
+   * Sincronización en segundo plano desde Supabase (prioriza tabla real `consumibles`, fallback a JSON)
    */
   static async syncFromSupabaseInBackground() {
     try {
-      const { data, error } = await supabase
-        .from('warehouse_map_config')
-        .select('layout, updated_at')
-        .eq('id', SUPABASE_CONFIG_KEY)
-        .maybeSingle();
+      const realItems = await this.fetchFromRealConsumiblesTable();
+      if (Array.isArray(realItems) && realItems.length > 0) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(realItems));
+      } else {
+        const { data, error } = await supabase
+          .from('warehouse_map_config')
+          .select('layout, updated_at')
+          .eq('id', SUPABASE_CONFIG_KEY)
+          .maybeSingle();
 
-      if (!error && data?.layout && Array.isArray(data.layout) && data.layout.length > 0) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data.layout));
+        if (!error && data?.layout && Array.isArray(data.layout) && data.layout.length > 0) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data.layout));
+        }
       }
 
       // Sincronizar también los aliases
@@ -478,7 +576,23 @@ export class ConsumiblesRepository {
         localStorage.setItem(STORAGE_MOVEMENTS_KEY, JSON.stringify(updated));
       }
 
-      // Respaldo asíncrono en Supabase
+      // 1. Insertar fila individual en la tabla real `consumibles_movements` (sin colisiones)
+      supabase
+        .from('consumibles_movements')
+        .insert({
+          clave: entry.clave,
+          description: entry.description,
+          barcode: entry.barcode,
+          prev_location: entry.prevLocation,
+          new_location: entry.newLocation,
+          movement_type: entry.movementType,
+          operator: entry.operator,
+          batch_folio: entry.batchFolio,
+          created_at: entry.timestamp
+        })
+        .then(() => {}, () => {});
+
+      // 2. Respaldo asíncrono en warehouse_map_config
       supabase
         .from('warehouse_map_config')
         .upsert({

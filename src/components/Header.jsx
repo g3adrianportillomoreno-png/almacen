@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import UniversalSearchBar from './UniversalSearchBar.jsx';
 import PWAInstallButton from './PWAInstallButton.jsx';
+import { AuthService } from '../services/AuthService.js';
 import { isSoundMuted, toggleSoundMute } from '../utils/soundEffects.js';
 
 export default function Header({ 
@@ -10,9 +11,13 @@ export default function Header({
   consultaCount = 0,
   printers = [],
   onLocateEquipment,
-  onUnlocatedSelected
+  onUnlocatedSelected,
+  currentUser = null,
+  onLogout = null
 }) {
   const [soundMuted, setSoundMuted] = useState(() => isSoundMuted());
+  const canUseMobile = AuthService.hasPermission(currentUser, 'canUseMobileMode');
+  const canManageUsers = AuthService.hasPermission(currentUser, 'canManageUsers');
   return (
     <header className="bg-red-700 text-white shadow-md sticky top-0 z-30">
       <div className="max-w-[1920px] mx-auto px-3 sm:px-6 py-2 flex flex-wrap justify-between items-center gap-3">
@@ -185,20 +190,55 @@ export default function Header({
                 <span>Consumibles</span>
               </button>
 
-              {/* PESTAÑA 5: MODO OPERADOR MÓVIL */}
+              {/* PESTAÑA 5: MODO OPERADOR MÓVIL (solo si tiene permiso) */}
+              {canUseMobile && (
+                <button
+                  onClick={() => setView('operator')}
+                  className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+                    currentView === 'operator' 
+                      ? 'bg-emerald-500 text-white shadow-xs font-bold' 
+                      : 'bg-emerald-600/80 hover:bg-emerald-600 text-white font-bold'
+                  }`}
+                  title="Vista vertical simplificada para operadores con pistola lectora o celular"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                  </svg>
+                  <span>📱 Modo Operador</span>
+                </button>
+              )}
+
+              {/* PESTAÑA 6: PANEL ADMIN / USUARIOS (solo Gerente) */}
+              {canManageUsers && (
+                <button
+                  onClick={() => setView('admin')}
+                  className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+                    currentView === 'admin'
+                      ? 'bg-slate-950 text-amber-300 shadow-xs font-black border border-amber-400/60'
+                      : 'bg-slate-900/80 hover:bg-slate-900 text-amber-200 font-bold'
+                  }`}
+                  title="Administrar usuarios, PINs, permisos, bitácora inmutable y respaldos"
+                >
+                  <span>👑</span>
+                  <span>Admin</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Usuario activo y Cerrar Sesión */}
+          {currentUser && onLogout && (
+            <div className="flex items-center gap-1.5 bg-red-900/70 border border-red-800 px-2.5 py-1 rounded-xl text-[11px] font-bold">
+              <span className="hidden xl:inline text-red-100 truncate max-w-[110px]" title={`${currentUser.displayName} (${currentUser.role})`}>
+                {currentUser.role === 'GERENTE' ? '👑' : currentUser.role === 'SUPERVISOR' ? '🛡️' : '👤'} {currentUser.displayName}
+              </span>
               <button
-                onClick={() => setView('operator')}
-                className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                  currentView === 'operator' 
-                    ? 'bg-emerald-500 text-white shadow-xs font-bold' 
-                    : 'bg-emerald-600/80 hover:bg-emerald-600 text-white font-bold'
-                }`}
-                title="Vista vertical simplificada para operadores con pistola lectora o celular"
+                type="button"
+                onClick={onLogout}
+                className="bg-red-950 hover:bg-slate-900 text-red-200 hover:text-white px-2 py-0.5 rounded-lg transition cursor-pointer"
+                title={`Cerrar sesión de ${currentUser.displayName}`}
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                </svg>
-                <span>📱 Modo Operador</span>
+                🚪 Salir
               </button>
             </div>
           )}
