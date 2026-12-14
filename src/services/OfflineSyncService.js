@@ -514,6 +514,41 @@ class OfflineSyncServiceImpl {
         return true;
       }
 
+      case 'DELETE_CONSUMIBLES_CHECKLIST': {
+        const { batchId } = payload;
+        const { data } = await supabase
+          .from('warehouse_map_config')
+          .select('layout')
+          .eq('id', 'consumibles_checklists_history')
+          .maybeSingle();
+
+        const current = Array.isArray(data?.layout?.batches) ? data.layout.batches : [];
+        const updated = current.filter(b => String(b.id) !== String(batchId));
+
+        const { error } = await supabase.from('warehouse_map_config').upsert({
+          id: 'consumibles_checklists_history',
+          layout: { batches: updated.slice(0, 50) },
+          updated_at: new Date().toISOString()
+        });
+        if (error) throw error;
+
+        try {
+          await supabase.from('checklists').delete().eq('id', batchId);
+        } catch {}
+        return true;
+      }
+
+      case 'SYNC_CONSUMIBLES_CHECKLISTS': {
+        const { batches } = payload;
+        const { error } = await supabase.from('warehouse_map_config').upsert({
+          id: 'consumibles_checklists_history',
+          layout: { batches: (batches || []).slice(0, 50) },
+          updated_at: new Date().toISOString()
+        });
+        if (error) throw error;
+        return true;
+      }
+
       default:
         console.warn(`[OfflineQueue] Tipo de operación desconocido: ${type}`, payload);
         return true; // Descartar para no bloquear la cola

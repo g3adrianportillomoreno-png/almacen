@@ -13,25 +13,33 @@ const STORAGE_KEY = 'cdm_mercadolibre_cache_v1';
  *    garantizando que los archivos subidos en PC se vean en el celular en tiempo real sin configuración manual.
  */
 export class MercadoLibreRepository {
+  static _memoryBatches = null;
+
   static getLocalCache() {
+    if (Array.isArray(this._memoryBatches)) return this._memoryBatches;
     try {
       if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [];
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return [];
       return JSON.parse(raw);
     } catch (e) {
-      console.warn("Error leyendo caché local de Mercado Libre:", e);
+      console.warn("Error leyendo respaldo offline de Mercado Libre:", e);
       return [];
     }
   }
 
   static saveLocalCache(batches) {
+    this._memoryBatches = Array.isArray(batches) ? batches : [];
     try {
       if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(batches));
+        if (!OfflineSyncService.isOnline()) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(this._memoryBatches));
+        } else {
+          localStorage.removeItem(STORAGE_KEY);
+        }
       }
     } catch (e) {
-      console.warn("Error guardando caché local de Mercado Libre:", e);
+      console.warn("Error actualizando respaldo temporal de Mercado Libre:", e);
     }
   }
 

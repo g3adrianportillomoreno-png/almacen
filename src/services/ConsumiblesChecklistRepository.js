@@ -3,16 +3,24 @@ import { supabase } from '../utils/supabaseClient.js';
 import { ConsumiblesRepository } from './ConsumiblesRepository.js';
 import { ConsumiblesController } from '../controllers/ConsumiblesController.js';
 import { ChecklistModel } from '../models/ChecklistModel.js';
+import { OfflineSyncService } from './OfflineSyncService.js';
+import { AuditLogService } from './AuditLogService.js';
 import * as XLSX from 'xlsx';
 
 const STORAGE_KEY = 'cdm_consumables_checklists_v2';
 const SUPABASE_CONFIG_ID = 'consumibles_checklists_history';
 
 export class ConsumiblesChecklistRepository {
+  // Caché únicamente en memoria RAM durante la sesión activa (nunca revive borrados desde localStorage)
+  static _memoryBatches = null;
+
   /**
-   * Obtiene la lista local de lotes de consumibles
+   * Obtiene los lotes en memoria (o respaldo temporal de localStorage únicamente si estamos sin red)
    */
   static getLocalBatches() {
+    if (Array.isArray(this._memoryBatches)) {
+      return this._memoryBatches;
+    }
     try {
       if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [];
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -20,47 +28,83 @@ export class ConsumiblesChecklistRepository {
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
     } catch (e) {
-      console.warn('Error leyendo lotes de consumibles en local:', e);
+      console.warn('Error leyendo respaldo offline de lotes de consumibles:', e);
       return [];
     }
   }
 
   /**
-   * Guarda la lista de lotes en local y en la nube
+   * Guarda los lotes en memoria y sincroniza con Supabase.
+   * Solo guarda copia en localStorage cuando el dispositivo está sin red (modo offline).
    */
-  static saveLocalBatches(batches = []) {
+  static saveLocalBatches(batches = [], { skipCloudSync = false } = {}) {
+    this._memoryBatches = Array.isArray(batches) ? batches : [];
+    const isOnline = OfflineSyncService.isOnline();
+
+    try {
+      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+        if (!isOnline) {
+          // Sin internet: conservar respaldo temporal en local para seguir trabajando
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(this._memoryBatches));
+        } else {
+          // Con internet: limpiar copia local obsoleta para que Supabase sea la única fuente de verdad
+          localStorage.removeItem(STORAGE_KEY);
+        }
+      }
+    } catch (e) {
+      console.warn('Nota limpiando/guardando estado temporal de consumibles:', e);
+    }
+
+    if (!skipCloudSync) {
+      if (isOnline) {
+        this.syncToSupabase(this._memoryBatches).catch((err) => {
+          console.warn('Error sincronizando lotes de consumibles a la nube, encolando offline:', err?.message);
+          this._saveOfflineFallback(this._memoryBatches);
+          OfflineSyncService.enqueue('SYNC_CONSUMIBLES_CHECKLISTS', { batches: this._memoryBatches.slice(0, 50) });
+        });
+      } else {
+        OfflineSyncService.enqueue('SYNC_CONSUMIBLES_CHECKLISTS', { batches: this._memoryBatches.slice(0, 50) });
+      }
+    }
+  }
+
+  static _saveOfflineFallback(batches = []) {
     try {
       if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(batches));
       }
-      this.syncToSupabase(batches).catch(() => {});
-    } catch (e) {
-      console.warn('Error guardando lotes de consumibles:', e);
+    } catch {
+      // ignorar
     }
   }
 
   /**
-   * Respaldo en la nube en warehouse_map_config
+   * Guarda la lista oficial de lotes en Supabase (`warehouse_map_config`)
    */
   static async syncToSupabase(batches = []) {
-    try {
-      await supabase
-        .from('warehouse_map_config')
-        .upsert({
-          id: SUPABASE_CONFIG_ID,
-          layout: { batches: batches.slice(0, 50) },
-          updated_at: new Date().toISOString()
-        });
-    } catch (e) {
-      console.warn('Nota respaldo nube de lotes de consumibles:', e.message);
+    const { error } = await supabase
+      .from('warehouse_map_config')
+      .upsert({
+        id: SUPABASE_CONFIG_ID,
+        layout: { batches: (batches || []).slice(0, 50) },
+        updated_at: new Date().toISOString()
+      });
+    if (error) {
+      console.error('Error guardando lotes de consumibles en Supabase:', error);
+      throw error;
     }
   }
 
   /**
-   * Carga todos los lotes de consumibles (combinando Supabase y LocalStorage)
+   * Carga todos los lotes de consumibles directo desde Supabase (100% Nube como única fuente de verdad).
+   * NUNCA vuelve a mezclar lotes viejos de localStorage hacia la nube (evita que reaparezcan lotes borrados).
+   * Solo usa el respaldo local si el dispositivo está sin red.
    */
   static async fetchAllConsumablesBatches() {
-    const local = this.getLocalBatches();
+    if (!OfflineSyncService.isOnline()) {
+      return this.getLocalBatches();
+    }
+
     try {
       const { data, error } = await supabase
         .from('warehouse_map_config')
@@ -68,45 +112,72 @@ export class ConsumiblesChecklistRepository {
         .eq('id', SUPABASE_CONFIG_ID)
         .maybeSingle();
 
-      if (!error && data?.layout?.batches && Array.isArray(data.layout.batches)) {
-        const cloudBatches = data.layout.batches;
-        // Fusionar por ID preservando los más recientes
-        const map = new Map();
-        cloudBatches.forEach(b => map.set(String(b.id), b));
-        local.forEach(b => {
-          if (!map.has(String(b.id))) {
-            map.set(String(b.id), b);
-          } else {
-            // Si el local tiene fecha de actualización más reciente, conservarlo
-            const cloudB = map.get(String(b.id));
-            if (new Date(b.updatedAt || 0) > new Date(cloudB.updatedAt || 0)) {
-              map.set(String(b.id), b);
-            }
-          }
-        });
-        const merged = Array.from(map.values()).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-        this.saveLocalBatches(merged);
-        return merged;
-      }
+      if (error) throw error;
+
+      const cloudBatches = Array.isArray(data?.layout?.batches) ? data.layout.batches : [];
+      const sorted = [...cloudBatches].sort(
+        (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+      );
+
+      this._memoryBatches = sorted;
+
+      // Limpiar copia local vieja porque ya tenemos la verdad fresca de la nube
+      try {
+        if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+          localStorage.removeItem(STORAGE_KEY);
+        }
+      } catch {}
+
+      return sorted;
     } catch (e) {
-      console.warn('Nota consultando lotes de consumibles en Supabase:', e.message);
+      console.warn('Sin conexión con Supabase para lotes de consumibles, usando respaldo offline:', e.message);
+      return this.getLocalBatches();
     }
-    return local;
   }
 
   /**
-   * Elimina un checklist de consumibles (localStorage + Supabase)
+   * Elimina un checklist de consumibles directamente en Supabase (o encola si está sin red)
    */
   static async deleteConsumiblesChecklist(batchId) {
-    const list = this.getLocalBatches();
-    const updated = list.filter(b => String(b.id) !== String(batchId));
-    this.saveLocalBatches(updated);
+    const targetId = String(batchId);
+
+    if (!OfflineSyncService.isOnline()) {
+      const updatedOffline = this.getLocalBatches().filter(b => String(b.id) !== targetId);
+      this._memoryBatches = updatedOffline;
+      this._saveOfflineFallback(updatedOffline);
+      OfflineSyncService.enqueue('DELETE_CONSUMIBLES_CHECKLIST', { batchId: targetId });
+      return updatedOffline;
+    }
+
+    // 1. Leer primero la lista fresca de la nube para no pisar lotes creados por otros usuarios
+    const currentCloud = await this.fetchAllConsumablesBatches();
+    const targetBatch = currentCloud.find(b => String(b.id) === targetId);
+    const updated = currentCloud.filter(b => String(b.id) !== targetId);
+
+    // 2. Guardar la eliminación confirmada en Supabase
     await this.syncToSupabase(updated);
 
-    // Intentar también eliminar de la tabla checklists de Supabase si se registró allí
+    // 3. Eliminar también de la tabla checklists de Supabase si existe ahí
     try {
       await supabase.from('checklists').delete().eq('id', batchId);
     } catch {}
+
+    // 4. Actualizar memoria RAM y borrar cualquier copia vieja en localStorage
+    this._memoryBatches = updated;
+    try {
+      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {}
+
+    // 5. Registrar en bitácora inmutable de auditoría
+    await AuditLogService.log({
+      action: 'DELETE_CONSUMIBLES_CHECKLIST',
+      entityType: 'CONSUMIBLES_CHECKLIST',
+      entityId: targetId,
+      oldValue: targetBatch ? { folio: targetBatch.folio, name: targetBatch.name } : null,
+      details: `Recepción de consumibles eliminada de la nube (${targetBatch?.folio || targetId}).`
+    });
 
     return updated;
   }
@@ -180,9 +251,16 @@ export class ConsumiblesChecklistRepository {
       stockCommittedAt: null
     };
 
-    const currentBatches = this.getLocalBatches();
+    const currentBatches = OfflineSyncService.isOnline()
+      ? await this.fetchAllConsumablesBatches()
+      : this.getLocalBatches();
     const updatedBatches = [newBatch, ...currentBatches.filter(b => String(b.id) !== String(newBatch.id))];
-    this.saveLocalBatches(updatedBatches);
+    if (OfflineSyncService.isOnline()) {
+      this._memoryBatches = updatedBatches;
+      await this.syncToSupabase(updatedBatches);
+    } else {
+      this.saveLocalBatches(updatedBatches);
+    }
 
     // Auto-vincular permanentemente códigos de barras al catálogo maestro
     (parsedData.items || []).forEach(it => {
