@@ -1888,7 +1888,11 @@ export default function MasterInventoryView({
               }
               setIsDeletingNoNum(true);
               try {
-                const res = await InventoryController.deletePrintersWithoutInternalNumber();
+                const targetSerials = allPrinters
+                  .filter(p => !p.internalNumber || String(p.internalNumber).trim() === '' || String(p.internalNumber).trim() === '0')
+                  .map(p => p.serial)
+                  .filter(Boolean);
+                const res = await InventoryController.deletePrintersWithoutInternalNumber(targetSerials);
                 await AuditLogService.log({
                   action: 'DELETE_NO_INTERNAL_NUM',
                   entityType: 'MASTER_INVENTORY',

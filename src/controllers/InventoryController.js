@@ -166,8 +166,8 @@ export class InventoryController {
   /**
    * Elimina del Inventario Maestro todas las impresoras que no tienen Número de Equipo asignado
    */
-  static async deletePrintersWithoutInternalNumber() {
-    return await InventoryRepository.deleteMasterPrintersWithoutInternalNumber();
+  static async deletePrintersWithoutInternalNumber(fallbackSerials = []) {
+    return await InventoryRepository.deleteMasterPrintersWithoutInternalNumber(fallbackSerials);
   }
 
   /**

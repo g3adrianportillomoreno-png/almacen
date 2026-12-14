@@ -1442,21 +1442,36 @@ export class InventoryRepository {
   }
 
   /**
-   * Elimina del Inventario Maestro todas las impresoras que NO tienen número de equipo (internal_number vacío o null)
+   * Elimina del Inventario Maestro todas las impresoras que NO tienen número de equipo
+   * (internal_number vacío, null, 0, "-" o "N/A")
    */
-  static async deleteMasterPrintersWithoutInternalNumber() {
+  static async deleteMasterPrintersWithoutInternalNumber(fallbackSerials = []) {
+    const isMissingInternalNumber = (val) => {
+      if (val === null || val === undefined) return true;
+      const str = String(val).trim();
+      return str === '' || str === '0' || str === '-' || str.toUpperCase() === 'N/A' || str.toUpperCase() === 'S/N';
+    };
+
     const { data: checklistsData, error: clErr } = await supabase
       .from('checklists')
-      .select('id, name');
+      .select('id, name, folio');
     if (clErr) throw clErr;
 
     const masterIds = (checklistsData || [])
-      .filter(c => (c.name || '').toLowerCase().includes('inventario maestro'))
+      .filter(c => {
+        const nameLower = String(c.name || '').toLowerCase();
+        const folioUpper = String(c.folio || '').trim().toUpperCase();
+        return folioUpper === 'MAESTRO' || nameLower.includes('inventario maestro') || nameLower.includes('archivo maestro');
+      })
       .map(c => c.id);
 
     if (masterIds.length === 0) {
       return { deletedCount: 0 };
     }
+
+    const fallbackSet = new Set(
+      (fallbackSerials || []).map(s => String(s || '').trim().toUpperCase()).filter(Boolean)
+    );
 
     // Obtener todas las filas sin internal_number dentro del Inventario Maestro
     const toDeleteIds = [];
@@ -1475,10 +1490,12 @@ export class InventoryRepository {
       if (!data || data.length === 0) break;
 
       for (const row of data) {
-        const hasNum = row.internal_number !== null && row.internal_number !== undefined && String(row.internal_number).trim() !== '';
-        if (!hasNum) {
+        const serialUpper = row.serial_number ? String(row.serial_number).trim().toUpperCase() : '';
+        const missingNum = isMissingInternalNumber(row.internal_number);
+        const matchesFallback = fallbackSet.size > 0 && serialUpper && fallbackSet.has(serialUpper);
+        if (missingNum || matchesFallback) {
           toDeleteIds.push(row.id);
-          if (row.serial_number) toDeleteSerials.push(String(row.serial_number).trim().toUpperCase());
+          if (serialUpper) toDeleteSerials.push(serialUpper);
         }
       }
 
