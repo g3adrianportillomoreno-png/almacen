@@ -8,6 +8,7 @@ import {
 import { AuditLogService } from '../services/AuditLogService.js';
 import { BackupService } from '../services/BackupService.js';
 import { ConsumiblesRepository } from '../services/ConsumiblesRepository.js';
+import enterpriseMigrationSql from '../../supabase_enterprise_migration.sql?raw';
 
 export default function AdminPanelView({ currentUser, batches = [], onUserUpdated }) {
   const [activeTab, setActiveTab] = useState('USERS'); // 'USERS' | 'AUDIT' | 'BACKUPS' | 'DATABASE'
@@ -762,7 +763,21 @@ export default function AdminPanelView({ currentUser, batches = [], onUserUpdate
                 Estado en tiempo real de las 5 tablas empresariales (creables con <code>supabase_enterprise_migration.sql</code>).
               </p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(enterpriseMigrationSql);
+                    showToast('success', '✓ SQL copiado. Pégalo y ejecútalo en Supabase → SQL Editor.');
+                  } catch {
+                    showToast('error', 'No se pudo copiar automáticamente; abre supabase_enterprise_migration.sql.');
+                  }
+                }}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl cursor-pointer"
+              >
+                📋 Copiar SQL Completo (Tablas + Cron)
+              </button>
               <button
                 type="button"
                 onClick={loadTablesStatus}

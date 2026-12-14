@@ -1,0 +1,26 @@
+name: Respaldo Nocturno Automático (Almacén CDM)
+
+on:
+  schedule:
+    # Todos los días a las 03:00 UTC (21:00 hora CDMX)
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  nightly-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unattended cloud backup
+        run: node scripts/nightlyBackup.mjs

@@ -115,3 +115,117 @@ CREATE TABLE IF NOT EXISTS public.system_backups (
 );
 
 CREATE INDEX IF NOT EXISTS idx_system_backups_created_at ON public.system_backups (created_at DESC);
+
+-- ============================================================================
+-- 6. RESPALDO NOCTURNO 100% DESATENDIDO EN LA NUBE (FUNCIÓN + PG_CRON)
+-- ============================================================================
+-- Crea una instantánea completa de las tablas críticas en `system_backups`
+-- (omitiendo password_hash por seguridad) y conserva automáticamente los últimos 30 respaldos nocturnos.
+CREATE OR REPLACE FUNCTION public.run_nightly_cloud_backup()
+RETURNS BIGINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_consumibles JSONB := '[]'::jsonb;
+  v_movements JSONB := '[]'::jsonb;
+  v_users JSONB := '[]'::jsonb;
+  v_checklists JSONB := '[]'::jsonb;
+  v_map_config JSONB := '[]'::jsonb;
+  v_summary JSONB;
+  v_payload JSONB;
+  v_backup_id BIGINT;
+BEGIN
+  SELECT COALESCE(jsonb_agg(to_jsonb(c)), '[]'::jsonb) INTO v_consumibles FROM public.consumibles c;
+  SELECT COALESCE(jsonb_agg(to_jsonb(m)), '[]'::jsonb) INTO v_movements FROM (
+    SELECT * FROM public.consumibles_movements ORDER BY created_at DESC LIMIT 1000
+  ) m;
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'id', u.id,
+    'username', u.username,
+    'display_name', u.display_name,
+    'role', u.role,
+    'permissions', u.permissions,
+    'active', u.active,
+    'created_at', u.created_at
+  )), '[]'::jsonb) INTO v_users FROM public.app_users u;
+
+  -- Tablas históricas del sistema (se capturan si existen)
+  IF to_regclass('public.checklists') IS NOT NULL THEN
+    EXECUTE 'SELECT COALESCE(jsonb_agg(to_jsonb(t)), ''[]''::jsonb) FROM public.checklists t' INTO v_checklists;
+  END IF;
+
+  IF to_regclass('public.warehouse_map_config') IS NOT NULL THEN
+    EXECUTE 'SELECT COALESCE(jsonb_agg(to_jsonb(t)), ''[]''::jsonb) FROM public.warehouse_map_config t' INTO v_map_config;
+  END IF;
+
+  v_summary := jsonb_build_object(
+    'consumiblesCount', jsonb_array_length(v_consumibles),
+    'movementsCount', jsonb_array_length(v_movements),
+    'usersCount', jsonb_array_length(v_users),
+    'checklistsCount', jsonb_array_length(v_checklists),
+    'createdAt', now()
+  );
+
+  v_payload := jsonb_build_object(
+    'version', '2.1-cloud-cron',
+    'exportedAt', now(),
+    'createdBy', 'Cron Nocturno Supabase',
+    'summary', v_summary,
+    'consumibles', v_consumibles,
+    'consumiblesMovements', v_movements,
+    'users', v_users,
+    'checklists', v_checklists,
+    'warehouseMapConfig', v_map_config
+  );
+
+  INSERT INTO public.system_backups (backup_type, created_by, summary, payload)
+  VALUES ('CRON_NIGHTLY', 'Cron Nocturno Supabase', v_summary, v_payload)
+  RETURNING id INTO v_backup_id;
+
+  -- Registrar evento en la bitácora inmutable
+  INSERT INTO public.audit_logs (user_name, user_role, action, entity_type, entity_id, new_value, details)
+  VALUES (
+    'Cron Nocturno Supabase',
+    'SYSTEM',
+    'BACKUP_CREATED',
+    'BACKUP',
+    v_backup_id::text,
+    v_summary,
+    'Respaldo nocturno desatendido generado automáticamente en la nube.'
+  );
+
+  -- Retención automática: conservar los últimos 30 respaldos nocturnos para no llenar almacenamiento
+  DELETE FROM public.system_backups
+  WHERE backup_type = 'CRON_NIGHTLY'
+    AND id NOT IN (
+      SELECT id FROM public.system_backups
+      WHERE backup_type = 'CRON_NIGHTLY'
+      ORDER BY created_at DESC
+      LIMIT 30
+    );
+
+  RETURN v_backup_id;
+END;
+$$;
+
+-- Programación automática diaria a las 03:00 UTC (21:00 hora CDMX) vía pg_cron si la extensión está habilitada
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_cron;
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'cron') THEN
+    PERFORM cron.unschedule(jobid)
+    FROM cron.job
+    WHERE jobname = 'cdm_nightly_backup';
+
+    PERFORM cron.schedule(
+      'cdm_nightly_backup',
+      '0 3 * * *',
+      'SELECT public.run_nightly_cloud_backup();'
+    );
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE NOTICE 'pg_cron no disponible en este plan; la función public.run_nightly_cloud_backup() queda lista para ejecutarse desde GitHub Actions o manualmente.';
+END;
+$$;

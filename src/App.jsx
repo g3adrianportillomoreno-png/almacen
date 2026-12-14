@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate, matchPath } from 'react-router-dom';
 import './App.css';
 
@@ -8,25 +8,33 @@ import { WarehouseMapController } from './controllers/WarehouseMapController';
 import { InventoryController } from './controllers/InventoryController';
 import { MercadoLibreController } from './controllers/MercadoLibreController';
 
-// Componentes y Vistas
+// Componentes ligeros de arranque inmediato
 import Header from './components/Header';
 import OfflineSyncBanner from './components/OfflineSyncBanner';
 import { OfflineSyncService } from './services/OfflineSyncService';
-import HomeView from './components/HomeView';
-import ScanSessionView from './components/ScanSessionView';
-import ModelSearchView from './components/ModelSearchView';
-import WarehouseMapView from './components/WarehouseMapView';
-import WarehouseAssignmentView from './components/WarehouseAssignmentView';
-import MasterInventoryView from './components/MasterInventoryView';
-import EquipmentReadingView from './components/EquipmentReadingView';
-import OperatorMobileView from './components/OperatorMobileView';
-import MercadoLibreView from './components/MercadoLibreView';
-import MercadoLibreScanView from './components/MercadoLibreScanView';
-import BajasSessionView from './components/BajasSessionView';
-import ConsumiblesView from './components/ConsumiblesView';
-import ConsumiblesChecklistScanView from './components/ConsumiblesChecklistScanView.jsx';
 import LoginView from './components/LoginView.jsx';
-import AdminPanelView from './components/AdminPanelView.jsx';
+
+// Vistas pesadas con Code Splitting (carga diferida bajo demanda para acelerar celular y oficina)
+const HomeView = lazy(() => import('./components/HomeView'));
+const ScanSessionView = lazy(() => import('./components/ScanSessionView'));
+const ModelSearchView = lazy(() => import('./components/ModelSearchView'));
+const WarehouseMapView = lazy(() => import('./components/WarehouseMapView'));
+const MasterInventoryView = lazy(() => import('./components/MasterInventoryView'));
+const EquipmentReadingView = lazy(() => import('./components/EquipmentReadingView'));
+const OperatorMobileView = lazy(() => import('./components/OperatorMobileView'));
+const MercadoLibreView = lazy(() => import('./components/MercadoLibreView'));
+const MercadoLibreScanView = lazy(() => import('./components/MercadoLibreScanView'));
+const BajasSessionView = lazy(() => import('./components/BajasSessionView'));
+const ConsumiblesView = lazy(() => import('./components/ConsumiblesView'));
+const ConsumiblesChecklistScanView = lazy(() => import('./components/ConsumiblesChecklistScanView.jsx'));
+const AdminPanelView = lazy(() => import('./components/AdminPanelView.jsx'));
+
+const ViewLoadingFallback = ({ label = 'Cargando módulo...' }) => (
+  <div className="flex flex-col items-center justify-center min-h-[260px] py-12 gap-3">
+    <div className="w-10 h-10 border-4 border-slate-200 border-t-red-600 rounded-full animate-spin"></div>
+    <p className="text-xs font-semibold text-slate-500">{label}</p>
+  </div>
+);
 import { AuthService } from './services/AuthService.js';
 import { AuditLogService } from './services/AuditLogService.js';
 import { BackupService } from './services/BackupService.js';
@@ -793,31 +801,33 @@ function App() {
             <span>{realtimeNotification}</span>
           </div>
         )}
-        <OperatorMobileView 
-          batches={batches}
-          isLoading={loading}
-          currentUser={currentUser}
-          onLogout={handleLogout}
-          onRefreshData={() => {
-            fetchBatches();
-            fetchMlBatches();
-          }}
-          onCompleteTrailer={handleCompleteTrailer}
-          onLogUnexpected={handleLogUnexpected}
-          onReconcileSimilar={handleReconcileSimilar}
-          onAssignmentSaved={() => {
-            fetchBatches(true);
-            handleLayoutChange();
-          }}
-          onRequestAdminView={handleRequestAdminView}
-          availableWarehouses={mapModel.warehouses.map(w => w.name)}
-          availableRows={availableRows}
-          mlBatches={mlBatches}
-          onRecordMlScan={handleRecordMlScan}
-          onRecordMlUnexpected={handleRecordMlUnexpected}
-          onRefreshMl={fetchMlBatches}
-          onForceFinishMlBatch={handleForceFinishMlBatch}
-        />
+        <Suspense fallback={<ViewLoadingFallback label="Cargando Modo Operador..." />}>
+          <OperatorMobileView 
+            batches={batches}
+            isLoading={loading}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+            onRefreshData={() => {
+              fetchBatches();
+              fetchMlBatches();
+            }}
+            onCompleteTrailer={handleCompleteTrailer}
+            onLogUnexpected={handleLogUnexpected}
+            onReconcileSimilar={handleReconcileSimilar}
+            onAssignmentSaved={() => {
+              fetchBatches(true);
+              handleLayoutChange();
+            }}
+            onRequestAdminView={handleRequestAdminView}
+            availableWarehouses={mapModel.warehouses.map(w => w.name)}
+            availableRows={availableRows}
+            mlBatches={mlBatches}
+            onRecordMlScan={handleRecordMlScan}
+            onRecordMlUnexpected={handleRecordMlUnexpected}
+            onRefreshMl={fetchMlBatches}
+            onForceFinishMlBatch={handleForceFinishMlBatch}
+          />
+        </Suspense>
       </>
     );
   }
@@ -869,7 +879,8 @@ function App() {
             <p className="mt-4 text-gray-500 font-semibold">Cargando inventario y lotes de Supabase...</p>
           </div>
         ) : (
-          <Routes>
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <Routes>
             {/* Raíz: redirige inteligentemente según preferencia / móvil / modo operador */}
             <Route path="/" element={<Navigate to={getDefaultRoutePath()} replace />} />
 
@@ -1101,7 +1112,8 @@ function App() {
 
             {/* Cualquier ruta desconocida redirige al inicio */}
             <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+            </Routes>
+          </Suspense>
         )}
       </main>
 
