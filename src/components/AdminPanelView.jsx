@@ -376,41 +376,31 @@ export default function AdminPanelView({ currentUser, batches = [], onUserUpdate
               <span>Agregar Nuevo Usuario</span>
             </h2>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">Nombre completo:</label>
-                <input
-                  type="text"
-                  required
-                  value={newDisplayName}
-                  onChange={(e) => setNewDisplayName(e.target.value)}
-                  placeholder="Ej. Juan Pérez"
-                  className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold outline-none focus:border-red-500"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">Usuario (login):</label>
-                <input
-                  type="text"
-                  required
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))}
-                  placeholder="Ej. juan"
-                  className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold outline-none focus:border-red-500"
-                />
-              </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">Nombre del usuario:</label>
+              <input
+                type="text"
+                required
+                value={newDisplayName}
+                onChange={(e) => {
+                  setNewDisplayName(e.target.value);
+                  setNewUsername(e.target.value);
+                }}
+                placeholder="Ej. Juan Pérez, María Bodega..."
+                className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold outline-none focus:border-red-500"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">PIN o Contraseña (mín. 4):</label>
+                <label className="text-[11px] font-bold text-slate-600 block mb-1">PIN único (mín. 4):</label>
                 <input
                   type="text"
                   required
                   minLength={4}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Ej. 1234 o clave..."
+                  placeholder="Ej. 1234, 4821..."
                   className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold outline-none focus:border-red-500"
                 />
               </div>

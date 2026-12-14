@@ -220,13 +220,63 @@ export class AuthService {
   }
 
   /**
-   * Inicia sesión validando usuario + contraseña/PIN
+   * Inicia sesión ÚNICAMENTE con el PIN / Clave de acceso:
+   * Reconoce automáticamente qué usuario es, su rol y sus permisos.
+   */
+  static async loginByPin(rawPin) {
+    const pwd = String(rawPin || '').trim();
+    if (!pwd) {
+      return { success: false, message: 'Ingresa tu PIN o clave de acceso.' };
+    }
+
+    const users = await this.listUsers();
+    const candidateHash = await hashPassword(pwd);
+
+    const user = users.find((u) => {
+      if (u.passwordHash === candidateHash) return true;
+      // Fallback seguro para el administrador inicial si cambió de HTTP a HTTPS
+      if (u.username === 'admin' && pwd === 'Cdm2003@' && !u.customPasswordChanged) return true;
+      return false;
+    });
+
+    if (!user) {
+      return { success: false, message: 'PIN o clave de acceso incorrecta.' };
+    }
+    if (!user.active) {
+      return { success: false, message: `El usuario ${user.displayName} está desactivado. Contacta al Gerente.` };
+    }
+
+    const sessionUser = {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      permissions: user.permissions,
+      loggedInAt: new Date().toISOString()
+    };
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SESSION_LOCAL_KEY, JSON.stringify(sessionUser));
+      }
+    } catch {
+      // ignorar
+    }
+
+    return { success: true, user: sessionUser };
+  }
+
+  /**
+   * Inicia sesión validando usuario + contraseña/PIN (compatibilidad)
    */
   static async login(rawUsername, rawPassword) {
+    if (!rawUsername && rawPassword) {
+      return this.loginByPin(rawPassword);
+    }
     const uname = String(rawUsername || '').trim().toLowerCase();
     const pwd = String(rawPassword || '').trim();
     if (!uname || !pwd) {
-      return { success: false, message: 'Ingresa usuario y contraseña/PIN.' };
+      return { success: false, message: 'Ingresa tu PIN o clave de acceso.' };
     }
 
     const users = await this.listUsers();
@@ -329,23 +379,38 @@ export class AuthService {
   }
 
   /**
-   * Crear usuario nuevo (solo Gerente)
+   * Crear usuario nuevo con PIN único (solo Gerente)
    */
   static async createUser({ username, displayName, password, role = 'OPERADOR', permissions = null }) {
-    const cleanUser = String(username || '').trim().toLowerCase().replace(/\s+/g, '');
-    if (!cleanUser || cleanUser.length < 2) {
-      throw new Error('El nombre de usuario debe tener al menos 2 caracteres.');
+    const cleanName = String(displayName || username || '').trim();
+    if (!cleanName || cleanName.length < 2) {
+      throw new Error('Ingresa el nombre del usuario (mínimo 2 caracteres).');
     }
     if (!password || String(password).trim().length < 4) {
-      throw new Error('La contraseña o PIN debe tener al menos 4 caracteres.');
+      throw new Error('El PIN o clave debe tener al menos 4 caracteres.');
     }
 
     const users = await this.listUsers();
-    if (users.some((u) => u.username === cleanUser)) {
-      throw new Error(`El usuario "${cleanUser}" ya existe.`);
+    const passwordHash = await hashPassword(password.trim());
+
+    // Garantizar que el PIN sea ÚNICO para reconocer sin ambigüedad a cada usuario
+    const duplicatePin = users.find((u) => u.passwordHash === passwordHash);
+    if (duplicatePin) {
+      throw new Error(`Ese PIN ya está asignado a "${duplicatePin.displayName}". Usa un PIN diferente.`);
     }
 
-    const passwordHash = await hashPassword(password.trim());
+    // Generar slug interno automático si no se pasó username explícito
+    let baseSlug = String(username || cleanName)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '') || `usr${Date.now()}`;
+    let cleanUser = baseSlug;
+    let suffix = 2;
+    while (users.some((u) => u.username === cleanUser)) {
+      cleanUser = `${baseSlug}${suffix++}`;
+    }
+
     const id = (typeof crypto !== 'undefined' && crypto.randomUUID)
       ? crypto.randomUUID()
       : `usr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -353,7 +418,7 @@ export class AuthService {
     const newUser = normalizeUserRecord({
       id,
       username: cleanUser,
-      displayName: (displayName || cleanUser).trim(),
+      displayName: cleanName,
       passwordHash,
       role,
       permissions: permissions || { ...(DEFAULT_PERMISSIONS_BY_ROLE[role] || DEFAULT_PERMISSIONS_BY_ROLE.OPERADOR) },
@@ -396,14 +461,20 @@ export class AuthService {
   }
 
   /**
-   * Cambiar contraseña/PIN de un usuario
+   * Cambiar PIN/contraseña de un usuario (verificando que ningún otro usuario tenga el mismo PIN)
    */
   static async changePassword(userId, newPassword) {
     if (!newPassword || String(newPassword).trim().length < 4) {
-      throw new Error('La nueva contraseña o PIN debe tener al menos 4 caracteres.');
+      throw new Error('El nuevo PIN o clave debe tener al menos 4 caracteres.');
     }
     const newHash = await hashPassword(newPassword.trim());
     const users = await this.listUsers();
+
+    const duplicatePin = users.find((u) => String(u.id) !== String(userId) && u.passwordHash === newHash);
+    if (duplicatePin) {
+      throw new Error(`Ese PIN ya pertenece a "${duplicatePin.displayName}". Elige uno diferente.`);
+    }
+
     let updatedUser = null;
 
     const nextUsers = users.map((u) => {
