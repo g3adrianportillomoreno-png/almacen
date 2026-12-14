@@ -4,6 +4,8 @@ import { supabase } from '../utils/supabaseClient.js';
 const USERS_LOCAL_KEY = 'cdm_app_users_v1';
 const SESSION_LOCAL_KEY = 'cdm_auth_session_v1';
 const SUPABASE_FALLBACK_USERS_ID = 'app_users_v1';
+export const SESSION_DURATION_DAYS = 30;
+export const SESSION_DURATION_MS = SESSION_DURATION_DAYS * 24 * 60 * 60 * 1000; // 1 mes (30 días)
 
 export const DEFAULT_PERMISSIONS_BY_ROLE = {
   GERENTE: {
@@ -246,13 +248,15 @@ export class AuthService {
       return { success: false, message: `El usuario ${user.displayName} está desactivado. Contacta al Gerente.` };
     }
 
+    const nowMs = Date.now();
     const sessionUser = {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
       role: user.role,
       permissions: user.permissions,
-      loggedInAt: new Date().toISOString()
+      loggedInAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + SESSION_DURATION_MS).toISOString()
     };
 
     try {
@@ -301,13 +305,15 @@ export class AuthService {
       return { success: false, message: 'Contraseña o PIN incorrecto.' };
     }
 
+    const nowMs = Date.now();
     const sessionUser = {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
       role: user.role,
       permissions: user.permissions,
-      loggedInAt: new Date().toISOString()
+      loggedInAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + SESSION_DURATION_MS).toISOString()
     };
 
     try {
@@ -326,7 +332,20 @@ export class AuthService {
       if (typeof localStorage === 'undefined') return null;
       const raw = localStorage.getItem(SESSION_LOCAL_KEY);
       if (!raw) return null;
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (!parsed) return null;
+
+      // Validar vigencia de 1 mes (30 días)
+      const expiresAtMs = parsed.expiresAt
+        ? new Date(parsed.expiresAt).getTime()
+        : (parsed.loggedInAt ? new Date(parsed.loggedInAt).getTime() + SESSION_DURATION_MS : Date.now() + SESSION_DURATION_MS);
+
+      if (Number.isFinite(expiresAtMs) && Date.now() > expiresAtMs) {
+        localStorage.removeItem(SESSION_LOCAL_KEY);
+        return null;
+      }
+
+      return parsed;
     } catch {
       return null;
     }
