@@ -259,14 +259,16 @@ export default function AdminPanelView({ currentUser, batches = [], onUserUpdate
         migratedCons = res.migratedCount || 0;
       }
 
+      let migratedUsers = 0;
       if (status.app_users) {
-        const currentUsers = await AuthService.listUsers();
-        await AuthService.persistUsersList(currentUsers);
+        const uRes = await AuthService.migrateLegacyUsersToRealTable();
+        migratedUsers = uRes.migratedCount || 0;
+        await loadUsers();
       }
 
       showToast(
         'success',
-        `✓ Migración verificada: ${migratedCons} consumibles sincronizados a tabla real.`
+        `✓ Migración completada: ${migratedCons} consumibles y ${migratedUsers} usuario(s) recuperados a tablas reales.`
       );
     } catch (err) {
       showToast('error', 'Error migrando datos: ' + (err.message || err));

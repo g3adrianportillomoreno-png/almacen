@@ -187,6 +187,55 @@ export class AuthService {
     return users;
   }
 
+  static isValidUuid(val) {
+    return typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+  }
+
+  /**
+   * Migra usuarios guardados previamente en el respaldo `warehouse_map_config` (`app_users_v1`)
+   * hacia la tabla real `app_users` sin sobreescribir los usuarios que ya existan en `app_users`.
+   */
+  static async migrateLegacyUsersToRealTable() {
+    try {
+      const [{ data: existingRows, error: exErr }, { data: legacyDoc }] = await Promise.all([
+        supabase.from('app_users').select('username'),
+        supabase.from('warehouse_map_config').select('layout').eq('id', SUPABASE_FALLBACK_USERS_ID).maybeSingle()
+      ]);
+      if (exErr) return { migratedCount: 0 };
+
+      const existingSet = new Set((existingRows || []).map((r) => String(r.username || '').toLowerCase()));
+      const legacyUsers = Array.isArray(legacyDoc?.layout)
+        ? legacyDoc.layout.map(normalizeUserRecord).filter(Boolean)
+        : [];
+
+      const missing = legacyUsers.filter((u) => u.username && !existingSet.has(u.username.toLowerCase()));
+      if (missing.length === 0) return { migratedCount: 0 };
+
+      const rowsToInsert = missing.map((u) => {
+        const row = {
+          username: u.username,
+          display_name: u.displayName,
+          password_hash: u.passwordHash,
+          role: u.role,
+          permissions: u.permissions,
+          active: u.active,
+          updated_at: new Date().toISOString()
+        };
+        if (this.isValidUuid(u.id)) {
+          row.id = u.id;
+        }
+        return row;
+      });
+
+      const { error: insErr } = await supabase.from('app_users').upsert(rowsToInsert, { onConflict: 'username' });
+      if (insErr) throw insErr;
+      return { migratedCount: rowsToInsert.length, migratedNames: missing.map((u) => u.displayName) };
+    } catch (err) {
+      console.warn('Error migrando usuarios legacy a app_users:', err);
+      return { migratedCount: 0 };
+    }
+  }
+
   static async persistUsersList(users, singleUpsertUser = null) {
     this.saveLocalUsers(users);
 
